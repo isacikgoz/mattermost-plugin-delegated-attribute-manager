@@ -6,7 +6,7 @@ import (
 	"github.com/mattermost/mattermost/server/public/plugin"
 	"github.com/mattermost/mattermost/server/public/pluginapi"
 	"github.com/mattermost/mattermost/server/public/pluginapi/cluster"
-	attrsync "github.com/mattermost/user-attribute-sync-starter-template/server/sync"
+	attrsync "github.com/isacikgoz/mattermost-plugin-delegated-attribute-manager/server/sync"
 	"github.com/pkg/errors"
 )
 

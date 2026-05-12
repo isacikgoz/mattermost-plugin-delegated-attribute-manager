@@ -1,4 +1,4 @@
-module github.com/mattermost/user-attribute-sync-starter-template
+module github.com/isacikgoz/mattermost-plugin-delegated-attribute-manager
 
 go 1.24.13
 

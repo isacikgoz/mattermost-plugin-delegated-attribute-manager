@@ -5,7 +5,7 @@ import (
 
 	"github.com/mattermost/mattermost/server/public/pluginapi/cluster"
 
-	"github.com/mattermost/user-attribute-sync-starter-template/server/sync"
+	"github.com/isacikgoz/mattermost-plugin-delegated-attribute-manager/server/sync"
 )
 
 // nextWaitInterval calculates the duration to wait before the next sync execution.

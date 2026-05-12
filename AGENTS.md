@@ -6,7 +6,7 @@ Detailed context for AI agents working on this codebase.
 
 A **Mattermost plugin starter template** that synchronizes user profile attributes from external systems into Mattermost's Custom Profile Attributes (CPA). It's a reference implementation and educational resource — designed to be read, understood, and adapted. This is not a plugin that can be used as-is as a plug-and-play solution. It is expected that a developer takes this and uses it as the foundation of their own custom plugin.
 
-**Plugin ID:** `com.mattermost.user-attribute-sync-starter-template`
+**Plugin ID:** `com.mattermost.delegated-attribute-manager`
 **Min Mattermost version:** 11.5.0
 **Languages:** Go 1.24+ (server), TypeScript/React (webapp)
 
