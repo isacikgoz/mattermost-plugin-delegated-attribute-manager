@@ -29,6 +29,10 @@ type Plugin struct {
 	// fieldIDCache stores mappings from external field/option names to Mattermost-generated IDs
 	fieldIDCache *attrsync.FieldIDCache
 
+	// ownersStore persists the list of users designated as attribute owners
+	// in the plugin KV store so it stays in sync across cluster nodes.
+	ownersStore *ownersStore
+
 	// configurationLock synchronizes access to the configuration.
 	configurationLock sync.RWMutex
 
@@ -40,6 +44,8 @@ type Plugin struct {
 // OnActivate is invoked when the plugin is activated. If an error is returned, the plugin will be deactivated.
 func (p *Plugin) OnActivate() error {
 	p.client = pluginapi.NewClient(p.API, p.Driver)
+
+	p.ownersStore = newOwnersStore(p.client)
 
 	// "custom_profile_attributes" is the standard group name for Custom Profile Attributes.
 	// This group is automatically created by Mattermost core and is used for all CPA fields.

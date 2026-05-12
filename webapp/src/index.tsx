@@ -8,10 +8,21 @@ import type {GlobalState} from '@mattermost/types/store';
 
 import type {PluginRegistry} from 'types/mattermost-webapp';
 
+import AttributeOwnersSetting from './components/attribute_owners_setting/attribute_owners_setting';
+
 export default class Plugin {
-    // eslint-disable-next-line @typescript-eslint/no-unused-vars, @typescript-eslint/no-empty-function
-    public async initialize(registry: PluginRegistry, store: Store<GlobalState, Action<Record<string, unknown>>>) {
-        // @see https://developers.mattermost.com/extend/plugins/webapp/reference/
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    public async initialize(registry: PluginRegistry, _store: Store<GlobalState, Action<Record<string, unknown>>>) {
+        // The setting key matches `AttributeOwners` declared in plugin.json's
+        // settings_schema. Mattermost renders this React component in place of
+        // the default form widget; persistence is handled by the plugin's REST
+        // API which writes through to the KV store.
+        // @see https://developers.mattermost.com/integrate/reference/webapp/webapp-reference/
+        registry.registerAdminConsoleCustomSetting(
+            'AttributeOwners',
+            AttributeOwnersSetting,
+            {showTitle: true},
+        );
     }
 }
 

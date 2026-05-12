@@ -19,9 +19,15 @@
         "bundle_path": "webapp/dist/main.js"
     },
     "settings_schema": {
-        "header": "",
+        "header": "Use the controls below to delegate Custom Profile Attribute management to specific users. Attribute owners can later create, update, and delete attributes and assign their values to other users.",
         "footer": "",
         "settings": [
+            {
+                "key": "AttributeOwners",
+                "display_name": "Attribute owners",
+                "type": "custom",
+                "help_text": "Search for users and add them as attribute owners. Owners are persisted in the plugin key-value store and synchronized across cluster nodes."
+            },
             {
                 "key": "SyncIntervalMinutes",
                 "display_name": "Sync Interval (Minutes)",
