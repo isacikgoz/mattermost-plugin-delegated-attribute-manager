@@ -19,7 +19,7 @@
         "bundle_path": "webapp/dist/main.js"
     },
     "settings_schema": {
-        "header": "Use the controls below to delegate Custom Profile Attribute management to specific users. Attribute owners can later create, update, and delete attributes and assign their values to other users.",
+        "header": "Use the controls below to delegate Custom Profile Attribute management to specific users. Attribute owners can create, update, and delete the attributes they own, and grant other users assignment-only rights from the Attribute Manager workspace.",
         "footer": "",
         "settings": [
             {
@@ -27,14 +27,6 @@
                 "display_name": "Attribute owners",
                 "type": "custom",
                 "help_text": "Search for users and add them as attribute owners. Owners are persisted in the plugin key-value store and synchronized across cluster nodes."
-            },
-            {
-                "key": "SyncIntervalMinutes",
-                "display_name": "Sync Interval (Minutes)",
-                "type": "number",
-                "help_text": "How often (in minutes) the plugin should sync user attributes from the external source. Minimum value is 1 minute.",
-                "default": 60,
-                "placeholder": "60"
             }
         ]
     }
