@@ -29,13 +29,14 @@ type Mode =
     | {kind: 'edit'; fieldID: string}
     | {kind: 'delegates'; fieldID: string};
 
+// TYPE_OPTIONS lists the field types this plugin supports. Mattermost
+// has more (date, user, multiuser) but the plugin deliberately
+// restricts itself to the three text/select shapes; the server
+// rejects anything else with a 400.
 const TYPE_OPTIONS: Array<{value: AttributeFieldType; label: string}> = [
     {value: 'text', label: 'Text'},
     {value: 'select', label: 'Select (single)'},
     {value: 'multiselect', label: 'Multi-select'},
-    {value: 'date', label: 'Date'},
-    {value: 'user', label: 'User'},
-    {value: 'multiuser', label: 'Multiple users'},
 ];
 
 const ACCESS_MODE_OPTIONS: Array<{value: AttributeAccessMode; label: string; allowedFor: AttributeFieldType[] | 'all'}> = [

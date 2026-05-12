@@ -12,9 +12,12 @@ import type {
 // Re-export the canonical option type so consumers don't need a second import.
 export type AttributeOption = PropertyFieldOption;
 
-// AttributeFieldType matches the canonical CPA field types accepted by
-// the server's `model.PropertyFieldType*` constants.
-export type AttributeFieldType = 'text' | 'select' | 'multiselect' | 'date' | 'user' | 'multiuser';
+// AttributeFieldType is the subset of Mattermost CPA field types
+// this plugin manages. The server rejects anything outside this
+// allowlist with a 400; the webapp picker only offers these three.
+// See server/cpa/field.go::supportedFieldTypes for the canonical
+// source of truth.
+export type AttributeFieldType = 'text' | 'select' | 'multiselect';
 
 // AttributeAccessMode is the value of `attrs.access_mode` on a CPA
 // field. Empty string is the default ("public").

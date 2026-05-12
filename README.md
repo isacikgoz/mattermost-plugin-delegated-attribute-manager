@@ -1,213 +1,117 @@
-# User Attribute Sync Starter Template
+# Delegated Attribute Manager for Mattermost
 
-**This is a starter template, not a production-ready plugin. It is meant to be forked and adapted to your own external data source and field definitions. Do not install it as-is expecting a working integration.**
+A Mattermost plugin that lets a system administrator hand off management of Custom Profile Attribute (CPA) fields to specific non-admin users — "**attribute owners**" — without giving them broader admin privileges. Owners can then create, edit, and delete the attributes they own, and grant other users assignment-only rights ("**delegates**") on individual attributes.
 
-A Mattermost plugin starter template that demonstrates how to synchronize user profile attributes from external systems into Mattermost's Custom Profile Attributes (CPA). This template serves as both a working reference implementation and an educational resource for plugin developers.
+Typical use case: HR owns "Department" and "Office Location" fields and delegates value assignment to people-managers; Compliance owns "Clearance Level" and delegates assignment to a small audit team — all without making any of them system admins.
 
-## What This Template Demonstrates
+## Roles at a Glance
 
-Mattermost's Custom Profile Attributes system (also called Properties) allows you to store structured metadata about users. A **field** defines the schema (name, type, options), while a **value** stores the actual data for a specific user. For multiselect fields, **options** define the allowed choices that users can select from.
+|Role|Granted by|Can do|
+|---|---|---|
+|**System admin**|Mattermost role|Promotes/demotes attribute owners. Cannot edit attributes that the plugin manages — those are protected at the server layer.|
+|**Attribute owner**|System admin (via this plugin's System Console picker)|Creates, edits, and deletes the attributes they own. Adds or removes delegates on those attributes. Assigns values to any user.|
+|**Delegate**|An attribute owner (per-attribute)|Assigns values to any user, but only for the specific attributes they were delegated to. Cannot change the attribute schema.|
 
-This plugin demonstrates how to create fields with hardcoded definitions and synchronize values from external data sources. Fields are defined explicitly in code with their types (text, date, multiselect), and the plugin uses Mattermost's cluster job system to run periodic synchronization tasks. The implementation includes incremental synchronization that processes only changed data after the initial sync.
+## How It Works
 
-The template creates three example fields that demonstrate different access control modes: Job Title (text, public access), Programs (multiselect with options, shared-only access), and Start Date (date, source-only access). All fields are marked as visible in the UI and protected (only this plugin can modify structure and write values).
+Once a user is promoted to attribute owner, an "**Attribute Manager**" entry appears in their product switcher (the 3×3 grid in the top-left). Opening it lands them on `/delegated-attributes` where they get two tabs:
 
-## Architecture Overview
+- **Attributes** — a table of every attribute they can manage (theirs as owner, plus anything delegated to them). Owner rows expose Edit, Manage Delegates, and Delete actions.
+- **Users** — a searchable user list. Click any user to open a value-assignment panel that shows only the attributes the caller can manage for that user.
 
-```
-Plugin Activation (Once)
-  ├─> Create/Update CPA Fields
-  └─> Start Background Job
+Behind the scenes:
 
-Background Job (On timed interval)
-  ├─> Fetch Changed Values From External Source
-  └─> Bulk Upsert Values
-```
+1. Every attribute the plugin creates is stamped with `attrs.protected = true` and `attrs.source_plugin_id = <this plugin>`. Mattermost's CPA access-control layer then refuses any non-plugin write — including from System Console > User Attributes. The system admin keeps oversight of who is an owner; the owner keeps exclusive write authority on the attribute schema.
+2. Ownership and delegate lists are kept in the plugin's KV store, persisted with compare-and-swap so concurrent admin actions across a Mattermost cluster don't lose updates.
+3. Every state change emits a canonical `model.AuditRecord` through Mattermost's plugin audit pipeline, capturing who did what, on which attribute, with the resulting state.
 
-### Key Components
+## Walkthrough
 
-- **Field Definitions** (`server/sync/field_sync.go`) - Hardcoded schema with field types and options
-- **Value Sync** (`server/sync/value_sync.go`) - User attribute value synchronization
-- **File Provider** (`server/sync/file_provider.go`) - Example JSON file-based data source
-- **Job Orchestrator** (`server/job.go`) - Cluster-aware periodic sync scheduler
+A complete end-to-end example so you can see what the experience looks like.
 
-## Building from Source
+### 1. Admin promotes "Hailey" to attribute owner
 
-### Prerequisites
+The system admin opens **System Console → Plugins → Delegated Attribute Manager**. The custom "Attribute owners" picker is the only setting on the page:
 
-- Mattermost server 11.5.0 or later
-- Go 1.24 or later
-- Node v16 and npm v8 (if modifying webapp)
+1. Type Hailey's name in the search box.
+2. Click her result.
+3. Hailey now appears as a chip in the configured list. The KV store is updated immediately; no Save Changes button.
 
-### Installation
+Hailey's connected sessions get a WebSocket event and the "Attribute Manager" entry shows up in her product switcher within a second.
 
-1. Clone this repository:
-   ```bash
-   git clone https://github.com/mattermost/mattermost-plugin-user-attribute-sync-starter-template
-   cd mattermost-plugin-user-attribute-sync-starter-template
-   ```
+### 2. Hailey creates a "Department" attribute
 
-2. Build the plugin:
-   ```bash
-   make
-   ```
+Hailey clicks the product switcher → "Attribute Manager". On the Attributes tab she clicks **+ Add attribute** and fills in:
 
-3. **Important**: Copy the example data file to your Mattermost data directory:
-   ```bash
-   cp data/user_attributes.json /path/to/mattermost/data/user_attributes.json
-   ```
+- **Name:** `Department`
+- **Type:** `Select (single)`
+- **Options:** `Engineering`, `Sales`, `Marketing`, `Operations`
+- **Access mode:** `Public — visible to everyone`
 
-   The plugin reads from `data/user_attributes.json` relative to the Mattermost data directory (not the plugin directory). Update the JSON file with your users' email addresses and attributes. See `data/user_attributes.json` in this repository for the expected format.
+Click **Create attribute**. The new row appears in the table with the **Owner** badge against her name.
 
-4. Upload the plugin through System Console → Plugin Management, or use:
-   ```bash
-   make deploy
-   ```
+### 3. Hailey delegates value assignment to "Diego" (a people-manager)
 
-## What to Expect
+In the same row Hailey clicks the *Manage delegates* icon. The panel below the table opens:
 
-When the plugin activates, it creates the three Custom Profile Attribute fields (Job Title, Programs, and Start Date) in Mattermost. These fields appear in System Console → User Attributes. If the fields already exist from a previous activation, the plugin updates them to match the hardcoded definitions.
+1. She types Diego's name in the picker.
+2. Clicks his result. He's added as a delegate chip. Done.
 
-Immediately after activation, the plugin runs its first synchronization. It reads the `user_attributes.json` file from the Mattermost data directory, matches users by email address, and populates the Custom Profile Attribute values for each user found in the data file. The plugin logs its progress and any errors (such as users not found in Mattermost) during this process.
+Diego's session gets a WebSocket event and the "Attribute Manager" entry appears in *his* product switcher.
 
-After the initial sync, the plugin checks for changes every 60 minutes by default. The file provider tracks the modification time of `user_attributes.json` and only processes the file if it has been modified since the last sync. When changes are detected, the plugin syncs all users in the file again. You can adjust the sync interval in the plugin configuration settings.
+### 4. Diego assigns a department to a team member
 
-The synced attribute values are stored as Custom Profile Attributes and can be viewed in System Console → User Attributes or through the Mattermost API.
+Diego opens the Attribute Manager. On the Attributes tab he sees `Department` with a **Delegate** badge — he can use it but not edit its schema.
 
-## Access Control
+He switches to the **Users** tab, searches for "Adam Palmer", and clicks his row. The right panel opens with one editable field: `Department`. He picks `Engineering` and clicks **Save values**.
 
-This template demonstrates Mattermost's field-level access control system through three example fields, each using a different access mode.
+### 5. Adam's profile shows the new attribute
 
-### Access Modes
+The next time anyone opens Adam's profile (or queries `GET /api/v4/users/<adam>/custom_profile_attributes`), `Department: Engineering` is there. Because the access mode was Public, everybody can see it.
 
-**Public Access** (Job Title example): Everyone can read all field values via API and UI. Best for non-sensitive organizational data like job titles, departments, or office locations.
+### 6. Audit trail (for the admin)
 
-**Source-Only Access** (Start Date example): Only this plugin can read field values via API. Other users, admins, and integrations see empty options and no values. Useful for data that must be synchronized but should remain private, like employee start dates or internal identifiers. Even users cannot see their own values through the API.
+Each step above produced a `delegated_attributes_*` audit record (event name, actor user id, session id, IP, api path, prior/result state). They surface through Mattermost's standard audit log pipeline — you can ship them to a SIEM the same way you would any other Mattermost audit event.
 
-**Shared-Only Access** (Programs example): Users can only see field options and values they share with the target user. Only works with select and multiselect field types. Example: If Alice is in [Apples, Bananas] and Bob is in [Bananas, Oranges], Alice viewing Bob's profile only sees [Bananas] as their common program. Best for private categorical data where users should only discover shared attributes.
+## Access Modes
 
-### Protected Fields
+The same three CPA access modes Mattermost natively supports are exposed in the create/edit form:
 
-All three example fields are marked as "protected", which means only this plugin can modify field structure (add/remove options, change types) and write values. Users and admins cannot manually edit protected fields. Read access is controlled separately by the access mode.
+|Mode|What it means|Good for|
+|---|---|---|
+|**Public** (default)|Everyone can read the value via API and UI.|Job titles, department, office location.|
+|**Source-only**|Only the plugin can read the value. Other users, admins, and integrations see nothing.|Sensitive employee data that must exist server-side but should not leak: start dates, salary band, internal IDs.|
+|**Shared-only** *(select / multiselect only)*|Each viewer only sees the option overlap with the target. Alice in `[Apples, Bananas]` viewing Bob in `[Bananas, Oranges]` only sees `[Bananas]`.|Private categorical membership: certifications, projects, peer groups.|
 
-### UI Visibility vs Data Access
+## Installation
 
-The `visibility` attribute controls whether values appear in the Mattermost UI (user profiles, user cards), but does NOT affect data access via the API. Even if visibility is set to `hidden`, data can still be retrieved via API subject to access mode permissions. To control actual data access, use the `access_mode` attribute.
+1. Download the latest `tar.gz` build from the [releases](https://github.com/isacikgoz/mattermost-plugin-delegated-attribute-manager/releases) page (or build it yourself, see below).
+2. Upload it via **System Console → Plugin Management → Upload Plugin**, then enable.
+3. Open **System Console → Plugins → Delegated Attribute Manager** and add at least one attribute owner.
 
-### Choosing an Access Mode
-
-Consider your data sensitivity and use case:
-
-| Data Type | Recommended Mode | Example Fields |
-|-----------|------------------|----------------|
-| Public organizational info | Public | Job Title, Department, Office Location, Phone Extension |
-| Sensitive internal data | Source-Only | Start Date, Salary Band, Performance Rating, Employee ID |
-| Private categorical membership | Shared-Only | Programs, Projects, Teams, Certifications, Skills |
-
-**Note**: Source-only and shared-only modes require the field to be marked as protected. Shared-only mode can only be used with select or multiselect field types.
-
-## Customization Guide
-
-### Adding New Fields
-
-Edit `server/sync/field_sync.go` and add entries to the `fieldDefinitions` array:
-
-```go
-{
-    Name:         "Department",
-    ExternalName: "department",
-    Type:         model.PropertyFieldTypeText,
-    AccessMode:   model.PropertyAccessModePublic, // Choose: Public, SourceOnly, or SharedOnly
-},
-```
-
-Restart the plugin to create the new field. See the Access Control section above for details on access modes.
-
-### Changing Multiselect Options
-
-Update the `OptionNames` array in `fieldDefinitions`:
-
-```go
-{
-    Name:         "Programs",
-    ExternalName: "programs",
-    Type:         model.PropertyFieldTypeMultiselect,
-    OptionNames:  []string{"Apples", "Oranges", "Lemons", "Bananas"},
-},
-```
-
-Restart the plugin to add new options. This template plugin never removes existing options from Mattermost because users may have already selected those values.
-
-### Changing Sync Interval
-
-The sync interval can be configured in the plugin settings. Navigate to System Console → Plugins → User Attribute Sync Starter Template and adjust the "Sync Interval (Minutes)" setting. The default is 60 minutes.
-
-### Changing Data File Path
-
-Edit `server/sync/file_provider.go` and modify the constant:
-
-```go
-const defaultDataFilePath = "data/my_custom_file.json"
-```
-
-### Implementing Custom Data Sources
-
-The template uses a file-based provider, but you can swap this for any data source:
-
-1. **Implement the `AttributeProvider` interface** in a new file (e.g., `server/sync/api_provider.go`):
-   - `GetUserAttributes()` - Fetch user data from your external system
-   - `Close()` - Clean up resources
-
-2. **Update `server/job.go`** to use your provider:
-   ```go
-   provider := sync.NewAPIProvider(apiURL, apiKey)
-   ```
-
-3. **Handle incremental sync** by tracking state internally (e.g., last sync timestamp)
-
-Common provider implementations:
-- **REST API**: Poll external API for changed users since last sync
-- **LDAP**: Query directory for users modified after last sync time
-- **Database**: Query users table with `updated_at > last_sync`
-- **Webhook**: Accept push notifications of changed users (requires API endpoint)
-
-### Field Type Constraints
-
-**Important**: Field types cannot be changed after creation (Mattermost platform limitation). To change a field type:
-1. Delete the field (all user values will be lost). You can do this via the Mattermost API or by adding code to delete the field during plugin activation.
-2. Update the field definition in code
-3. Restart the plugin to recreate with new type
+**Server requirement:** Mattermost 11.6.0 or newer. The plugin's protection model relies on the protected-attr enforcement that landed in that release.
 
 ## Development
 
-### Project Structure
+### Prerequisites
 
-```
-.
-├── server/
-│   ├── sync/
-│   │   ├── field_sync.go       # Field creation and schema management
-│   │   ├── value_sync.go       # User attribute value synchronization
-│   │   ├── provider.go         # AttributeProvider interface
-│   │   └── file_provider.go    # File-based provider implementation
-│   ├── plugin.go               # Plugin lifecycle (OnActivate/OnDeactivate)
-│   └── job.go                  # Background job orchestration
-├── data/
-│   └── user_attributes.json    # Example data file
-└── README.md
-```
+- Mattermost server 11.6.0 or later (running locally for `make deploy` / `make watch`)
+- Go 1.24 or later
+- Node 16+ and npm 8+ (for the webapp)
 
-### Running Tests
+### Clone and build
 
 ```bash
-make test           # Run all unit tests
-make check-style    # Run linting
-make all            # Run check-style, test, and build
+git clone https://github.com/isacikgoz/mattermost-plugin-delegated-attribute-manager
+cd mattermost-plugin-delegated-attribute-manager
+make
 ```
 
-### Local Development
+This runs `check-style + test + dist`. The bundle lands in `dist/com.mattermost.delegated-attribute-manager-<version>.tar.gz`.
 
-Enable local mode in your Mattermost server configuration:
+### Local deploy (loop)
+
+Enable local mode in your dev Mattermost server's `config.json`:
 
 ```json
 {
@@ -218,26 +122,76 @@ Enable local mode in your Mattermost server configuration:
 }
 ```
 
-Then deploy automatically on changes:
+Then deploy:
 
 ```bash
 make deploy
 ```
 
-For continuous deployment during development:
+For a tighter loop on the webapp:
 
 ```bash
 export MM_SERVICESETTINGS_SITEURL=http://localhost:8065
-export MM_ADMIN_TOKEN=your_token_here
+export MM_ADMIN_TOKEN=<a personal access token for an admin>
 make watch
 ```
 
+`make watch` rebuilds the webapp on every change and re-deploys it; the server side is fast enough that re-running `make deploy` after a Go edit is the usual workflow.
+
+To follow logs from the running plugin:
+
+```bash
+make logs-watch
+```
+
+### Tests
+
+```bash
+make test           # all tests (Go + webapp)
+make check-style    # lint + type check
+```
+
+The Go test suite covers the security-critical paths (admin-attr stripping, CAS convergence under concurrent writers, body-size limit, rate limit, audit record shape). See `AGENTS.md` for a fuller test inventory.
+
+### Project layout
+
+```text
+.
+├── server/
+│   ├── plugin.go             Plugin lifecycle, api.Deps impl, WS publishers
+│   ├── repair.go             Self-healing protected-attr migration
+│   ├── cpa/                  CPA helpers (admin-attr stripping, RPC-safety)
+│   ├── store/                KV-backed persistence (CAS via SetAtomicWithRetries)
+│   └── api/                  HTTP layer: router, middleware, handlers, audit
+├── webapp/src/
+│   ├── index.tsx             Plugin registration, product switcher gating
+│   ├── api/client.ts         Typed fetch client
+│   └── components/
+│       ├── attribute_owners_setting/   System Console picker
+│       └── attribute_manager_page/     Owner/delegate workspace
+└── plugin.json
+```
+
+For deeper architectural notes, see [`AGENTS.md`](./AGENTS.md).
+
+## Security Model (Short Version)
+
+This plugin's purpose is to grant a privilege (CPA management) to non-admins, so it takes the trust boundary seriously:
+
+- **Owner submissions are sanitized** before the canonical Mattermost validator runs. `attrs.ldap`, `attrs.saml`, `attrs.managed`, `attrs.value_type`, `attrs.protected`, and `attrs.source_plugin_id` are stripped from every owner-supplied payload — those are admin-only knobs.
+- **Plugin attribution is re-stamped** after every create / patch (`protected=true`, `source_plugin_id=manifest.Id`) so a stale or malicious client cannot disclaim ownership.
+- **Server-side protection** (`PropertyAccessService.checkFieldWriteAccess`) refuses any non-plugin update once a field is marked protected, including from the System Console. The plugin's first-line defense is paired with a real server-enforced second line.
+- **CAS for every KV write** so multi-node clusters don't lose owner / delegate updates.
+- **Per-user rate limit** (5 req/s, burst 10) on every endpoint to blunt scripted abuse.
+- **1 MiB request body cap** on every endpoint.
+- **Audit log** for every state-changing operation, in Mattermost's canonical `model.AuditRecord` shape, routed through `p.API.LogAuditRec`.
+
 ## License
 
-See LICENSE file for details.
+See [LICENSE](./LICENSE).
 
-## Questions or Issues?
+## Issues / Questions
 
-This is a starter template meant to be customized for your specific use case. The code is designed to be read, understood, and modified. Start by exploring the `server/sync/` directory to understand how each component works, then adapt it to your external system.
+Bug reports and feature requests welcome at [github.com/isacikgoz/mattermost-plugin-delegated-attribute-manager/issues](https://github.com/isacikgoz/mattermost-plugin-delegated-attribute-manager/issues).
 
-For Mattermost plugin development questions, see the [plugin documentation](https://developers.mattermost.com/extend/plugins/).
+For Mattermost plugin development background, see the [official plugin docs](https://developers.mattermost.com/extend/plugins/).

@@ -1,12 +1,9 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
-import React, {useEffect, useState} from 'react';
+import React from 'react';
 
-import UserPicker from './user_picker';
-
-import type {AttributeFieldType, AttributeOption, MattermostUser} from '../../api/client';
-import {mattermost, userDisplayName} from '../../api/client';
+import type {AttributeFieldType, AttributeOption} from '../../api/client';
 
 export type ValueDescriptor = {
     fieldID: string;
@@ -24,8 +21,9 @@ type Props = {
 
 // ValueEditor renders the right input for a CPA value based on its
 // type. The shape of `value` matches the way Mattermost stores it: a
-// string for text/date/select/user, or an array of strings for
-// multiselect/multiuser. `null` represents "no value yet".
+// string for text/select, or an array of strings for multiselect.
+// `null` represents "no value yet". The plugin only manages text /
+// select / multiselect attributes (see api/client.ts:AttributeFieldType).
 const ValueEditor: React.FC<Props> = ({descriptor, value, onChange}) => {
     const disabled = descriptor.readOnly;
 
@@ -38,17 +36,6 @@ const ValueEditor: React.FC<Props> = ({descriptor, value, onChange}) => {
                 value={asString(value)}
                 disabled={disabled}
                 placeholder={disabled ? '' : 'Enter a value'}
-                onChange={(e) => onChange(e.target.value || null)}
-            />
-        );
-
-    case 'date':
-        return (
-            <input
-                type='date'
-                className='form-control ValueEditor__input'
-                value={asString(value)}
-                disabled={disabled}
                 onChange={(e) => onChange(e.target.value || null)}
             />
         );
@@ -111,150 +98,14 @@ const ValueEditor: React.FC<Props> = ({descriptor, value, onChange}) => {
         );
     }
 
-    case 'user':
-        return (
-            <SingleUserValue
-                value={asString(value)}
-                disabled={disabled}
-                onChange={(id) => onChange(id || null)}
-            />
-        );
-
-    case 'multiuser':
-        return (
-            <MultiUserValue
-                value={asStringArray(value)}
-                disabled={disabled}
-                onChange={(ids) => onChange(ids.length === 0 ? null : ids)}
-            />
-        );
-
     default:
+        // The TS union prevents this at the call site; included to
+        // surface server-side drift (e.g. a stored type the plugin no
+        // longer understands) without crashing the whole row.
         return (
             <span className='ValueEditor__placeholder'>{`Unsupported type: ${descriptor.type}`}</span>
         );
     }
-};
-
-const SingleUserValue: React.FC<{value: string; disabled: boolean; onChange: (id: string) => void}> = ({
-    value,
-    disabled,
-    onChange,
-}) => {
-    const [user, setUser] = useState<MattermostUser | null>(null);
-    useEffect(() => {
-        let cancelled = false;
-        if (!value) {
-            setUser(null);
-            return () => {
-                cancelled = true;
-            };
-        }
-        mattermost.getUser(value).then((u) => {
-            if (!cancelled) {
-                setUser(u);
-            }
-        });
-        return () => {
-            cancelled = true;
-        };
-    }, [value]);
-
-    if (value && !user) {
-        return (
-            <div className='ValueEditor__chip-row'>
-                <span className='ValueEditor__placeholder'>{'Loading user…'}</span>
-            </div>
-        );
-    }
-    if (user) {
-        return (
-            <div className='ValueEditor__chip-row'>
-                <span className='ValueEditor__chip'>
-                    {userDisplayName(user)}
-                    <span className='ValueEditor__chip-meta'>{` @${user.username}`}</span>
-                    {!disabled && (
-                        <button
-                            type='button'
-                            className='ValueEditor__chip-remove'
-                            aria-label='Clear value'
-                            onClick={() => onChange('')}
-                        >
-                            {'×'}
-                        </button>
-                    )}
-                </span>
-            </div>
-        );
-    }
-    return (
-        <UserPicker
-            disabled={disabled}
-            onSelect={(u) => onChange(u.id)}
-        />
-    );
-};
-
-const MultiUserValue: React.FC<{value: string[]; disabled: boolean; onChange: (ids: string[]) => void}> = ({
-    value,
-    disabled,
-    onChange,
-}) => {
-    const [users, setUsers] = useState<Record<string, MattermostUser>>({});
-    useEffect(() => {
-        let cancelled = false;
-        Promise.all(value.map((id) => mattermost.getUser(id))).then((results) => {
-            if (cancelled) {
-                return;
-            }
-            const map: Record<string, MattermostUser> = {};
-            results.forEach((u, i) => {
-                if (u) {
-                    map[value[i]] = u;
-                }
-            });
-            setUsers(map);
-        });
-        return () => {
-            cancelled = true;
-        };
-    }, [value]);
-
-    return (
-        <div>
-            <div className='ValueEditor__chip-row'>
-                {value.map((id) => {
-                    const u = users[id];
-                    return (
-                        <span
-                            key={id}
-                            className='ValueEditor__chip'
-                        >
-                            {u ? userDisplayName(u) : id}
-                            {u && <span className='ValueEditor__chip-meta'>{` @${u.username}`}</span>}
-                            {!disabled && (
-                                <button
-                                    type='button'
-                                    className='ValueEditor__chip-remove'
-                                    aria-label='Remove user'
-                                    onClick={() => onChange(value.filter((x) => x !== id))}
-                                >
-                                    {'×'}
-                                </button>
-                            )}
-                        </span>
-                    );
-                })}
-            </div>
-            {!disabled && (
-                <UserPicker
-                    excludeUserIDs={value}
-                    placeholder='Add a user…'
-                    onSelect={(u) => onChange(Array.from(new Set([...value, u.id])))}
-                />
-            )}
-        </div>
-    );
 };
 
 function asString(value: unknown): string {

@@ -4,9 +4,8 @@
 package main
 
 import (
+	"fmt"
 	"reflect"
-
-	"github.com/pkg/errors"
 )
 
 // configuration captures the plugin's external configuration as exposed
@@ -52,12 +51,12 @@ func (p *Plugin) setConfiguration(configuration *configuration) {
 	p.configuration = configuration
 }
 
-// OnConfigurationChange is invoked when configuration changes may have
-// been made.
+// OnConfigurationChange is invoked when configuration changes may
+// have been made.
 func (p *Plugin) OnConfigurationChange() error {
 	cfg := new(configuration)
 	if err := p.API.LoadPluginConfiguration(cfg); err != nil {
-		return errors.Wrap(err, "failed to load plugin configuration")
+		return fmt.Errorf("failed to load plugin configuration: %w", err)
 	}
 	p.setConfiguration(cfg)
 	return nil
