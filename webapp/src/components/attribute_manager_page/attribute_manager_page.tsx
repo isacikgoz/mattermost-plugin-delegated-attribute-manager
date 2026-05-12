@@ -9,7 +9,7 @@ import UsersTab from './users_tab';
 import './attribute_manager_page.scss';
 
 import {api} from '../../api/client';
-import type {AttributeView, MeResponse} from '../../api/client';
+import type {AttributeResponse, MeResponse} from '../../api/client';
 
 type LoadState = 'loading' | 'authorized' | 'unauthorized' | 'error';
 
@@ -18,7 +18,7 @@ type TabKey = 'attributes' | 'users';
 const AttributeManagerPage: React.FC = () => {
     const [state, setState] = useState<LoadState>('loading');
     const [me, setMe] = useState<MeResponse | null>(null);
-    const [attributes, setAttributes] = useState<AttributeView[]>([]);
+    const [attributes, setAttributes] = useState<AttributeResponse[]>([]);
     const [error, setError] = useState<string | null>(null);
     const [activeTab, setActiveTab] = useState<TabKey>('attributes');
 

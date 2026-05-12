@@ -3,11 +3,55 @@
 
 import manifest from 'manifest';
 
-export type MeResponse = {
-    is_owner: boolean;
-    is_delegate: boolean;
-    can_create_attributes: boolean;
+import type {
+    PropertyFieldOption,
+    UserPropertyField,
+    UserPropertyFieldPatch,
+} from '@mattermost/types/properties';
+
+// Re-export the canonical option type so consumers don't need a second import.
+export type AttributeOption = PropertyFieldOption;
+
+// AttributeFieldType matches the canonical CPA field types accepted by
+// the server's `model.PropertyFieldType*` constants.
+export type AttributeFieldType = 'text' | 'select' | 'multiselect' | 'date' | 'user' | 'multiuser';
+
+// AttributeAccessMode is the value of `attrs.access_mode` on a CPA
+// field. Empty string is the default ("public").
+export type AttributeAccessMode = '' | 'source_only' | 'shared_only';
+
+// AttributeVisibility mirrors `model.CustomProfileAttributesVisibility*`.
+export type AttributeVisibility = 'always' | 'hidden' | 'when_set';
+
+// AttributeFieldAttrs extends the bundled `UserPropertyField['attrs']`
+// with the access control fields (`protected`, `source_plugin_id`,
+// `access_mode`) that mattermost-server's CPA layer adds but the
+// pinned @mattermost/types build doesn't yet expose.
+export type AttributeFieldAttrs = UserPropertyField['attrs'] & {
+    protected?: boolean;
+    source_plugin_id?: string;
+    access_mode?: AttributeAccessMode;
 };
+
+// AttributeField is the canonical CPA field shape returned by the
+// plugin -- byte-identical to what `model.CPAField` marshals on the
+// server, with our access-control attrs typed in.
+export type AttributeField = Omit<UserPropertyField, 'type' | 'attrs'> & {
+    type: AttributeFieldType;
+    attrs: AttributeFieldAttrs;
+};
+
+// AttributeFieldPatch is the canonical `PropertyFieldPatch` shape sent
+// on PATCH. Type changes after creation are silently ignored by the
+// server, but we keep the field for API symmetry with mattermost-server.
+export type AttributeFieldPatch = Omit<UserPropertyFieldPatch, 'attrs' | 'type'> & {
+    type?: AttributeFieldType;
+    attrs?: Partial<AttributeFieldAttrs>;
+};
+
+// CallerRole is set on responses from this plugin's API; "" means the
+// caller has no access (we filter those out server-side).
+export type CallerRole = 'owner' | 'delegate' | '';
 
 export type UserBrief = {
     user_id: string;
@@ -18,33 +62,24 @@ export type UserBrief = {
     nickname?: string;
 };
 
-export type AttributeOption = {
-    id?: string;
-    name: string;
-    color?: string;
-};
-
-export type AttributeView = {
-    field_id: string;
-    name: string;
-    type: AttributeType;
-    options: AttributeOption[];
-    access_mode: string;
-    visibility: string;
+// AttributeResponse is the plugin envelope around a canonical
+// `AttributeField`: same JSON tree, with delegation metadata layered on.
+export type AttributeResponse = AttributeField & {
     owner: UserBrief | null;
     delegates: UserBrief[];
-    caller_role: 'owner' | 'delegate' | '';
+    caller_role: CallerRole;
 };
 
-export type AttributeType = 'text' | 'select' | 'multiselect' | 'date' | 'user' | 'multiuser';
-
-export type UserValueView = {
-    field_id: string;
-    name: string;
-    type: AttributeType;
-    value: unknown;
-    caller_role: 'owner' | 'delegate' | '';
+export type MeResponse = {
+    is_owner: boolean;
+    is_delegate: boolean;
+    can_create_attributes: boolean;
 };
+
+// UserAttributeValues is the field_id -> raw value map used by both
+// GET and PATCH user values endpoints (matches mattermost-server's CPA
+// values API exactly).
+export type UserAttributeValues = Record<string, unknown>;
 
 export type MattermostUser = {
     id: string;
@@ -99,23 +134,34 @@ async function request<T>(input: string, init?: RequestInit): Promise<T> {
     return JSON.parse(text) as T;
 }
 
+// CreateAttributeInput mirrors the canonical CPAField create body the
+// server accepts. We restrict callers to the fields they're allowed to
+// set; the server forces `protected`, `source_plugin_id`, and
+// `group_id` on top.
+export type CreateAttributeInput = {
+    name: string;
+    type: AttributeFieldType;
+    attrs?: {
+        access_mode?: AttributeAccessMode;
+        visibility?: AttributeVisibility;
+        options?: AttributeOption[];
+    };
+};
+
 export const api = {
     me: () => request<MeResponse>(`${baseURL}/me`),
 
     listAttributes: () =>
-        request<{attributes: AttributeView[]}>(`${baseURL}/attributes`).then((r) => r.attributes ?? []),
+        request<{attributes: AttributeResponse[]}>(`${baseURL}/attributes`).then((r) => r.attributes ?? []),
 
-    createAttribute: (input: {name: string; type: AttributeType; options?: AttributeOption[]; access_mode?: string}) =>
-        request<AttributeView>(`${baseURL}/attributes`, {
+    createAttribute: (input: CreateAttributeInput) =>
+        request<AttributeResponse>(`${baseURL}/attributes`, {
             method: 'POST',
-            body: JSON.stringify({access_mode: '', ...input}),
+            body: JSON.stringify(input),
         }),
 
-    updateAttribute: (
-        fieldID: string,
-        patch: {name?: string; options?: AttributeOption[]; access_mode?: string},
-    ) =>
-        request<AttributeView>(`${baseURL}/attributes/${encodeURIComponent(fieldID)}`, {
+    updateAttribute: (fieldID: string, patch: AttributeFieldPatch) =>
+        request<AttributeResponse>(`${baseURL}/attributes/${encodeURIComponent(fieldID)}`, {
             method: 'PATCH',
             body: JSON.stringify(patch),
         }),
@@ -138,16 +184,16 @@ export const api = {
         ),
 
     getUserValues: (userID: string) =>
-        request<{user_id: string; values: UserValueView[]}>(
+        request<UserAttributeValues>(
             `${baseURL}/users/${encodeURIComponent(userID)}/values`,
         ),
 
-    setUserValues: (userID: string, values: Record<string, unknown>) =>
-        request<{user_id: string; values: UserValueView[]}>(
+    setUserValues: (userID: string, values: UserAttributeValues) =>
+        request<UserAttributeValues>(
             `${baseURL}/users/${encodeURIComponent(userID)}/values`,
             {
                 method: 'PATCH',
-                body: JSON.stringify({values}),
+                body: JSON.stringify(values),
             },
         ),
 };
@@ -170,8 +216,11 @@ export const mattermost = {
     },
 
     listUsers: async (page: number, perPage = 30): Promise<MattermostUser[]> => {
+        // Mattermost's `GET /users` only honors `sort` when scoped to a
+        // team/channel, so we omit it for the global list. `active=true`
+        // hides deactivated accounts; default ordering is by id.
         const res = await fetch(
-            `/api/v4/users?page=${page}&per_page=${perPage}&active=true&sort=username`,
+            `/api/v4/users?page=${page}&per_page=${perPage}&active=true`,
             {credentials: 'include', headers: {'X-Requested-With': 'XMLHttpRequest'}},
         );
         if (!res.ok) {

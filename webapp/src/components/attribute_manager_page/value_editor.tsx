@@ -5,13 +5,13 @@ import React, {useEffect, useState} from 'react';
 
 import UserPicker from './user_picker';
 
-import type {AttributeOption, AttributeType, MattermostUser} from '../../api/client';
+import type {AttributeFieldType, AttributeOption, MattermostUser} from '../../api/client';
 import {mattermost, userDisplayName} from '../../api/client';
 
 export type ValueDescriptor = {
     fieldID: string;
     name: string;
-    type: AttributeType;
+    type: AttributeFieldType;
     options: AttributeOption[];
     readOnly: boolean;
 };
@@ -64,8 +64,8 @@ const ValueEditor: React.FC<Props> = ({descriptor, value, onChange}) => {
                 <option value=''>{disabled ? '—' : 'Select an option…'}</option>
                 {descriptor.options.map((opt) => (
                     <option
-                        key={opt.id ?? opt.name}
-                        value={opt.id ?? ''}
+                        key={opt.id}
+                        value={opt.id}
                     >
                         {opt.name}
                     </option>
@@ -81,11 +81,11 @@ const ValueEditor: React.FC<Props> = ({descriptor, value, onChange}) => {
                     <span className='ValueEditor__placeholder'>{'No options defined.'}</span>
                 )}
                 {descriptor.options.map((opt) => {
-                    const id = opt.id ?? '';
+                    const id = opt.id;
                     const checked = selected.has(id);
                     return (
                         <label
-                            key={opt.id ?? opt.name}
+                            key={opt.id}
                             className={`ValueEditor__check ${checked ? 'is-checked' : ''}`}
                         >
                             <input

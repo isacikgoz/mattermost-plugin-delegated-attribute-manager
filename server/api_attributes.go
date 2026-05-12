@@ -8,32 +8,40 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/gorilla/mux"
 	"github.com/mattermost/mattermost/server/public/model"
+	"github.com/pkg/errors"
 )
 
-// attributeOption mirrors the public option shape used by Mattermost
-// CPA fields, but with an optional ID (set on read, ignored on create).
-type attributeOption struct {
-	ID    string `json:"id,omitempty"`
-	Name  string `json:"name"`
-	Color string `json:"color,omitempty"`
+// attributeResponse embeds the canonical model.CPAField sent to the
+// webapp so the schema portion stays byte-identical to mattermost-server's
+// User Attributes API. The plugin-specific delegation envelope sits
+// alongside it: who created the attribute, who can assign its values,
+// and the caller's role on this particular attribute.
+type attributeResponse struct {
+	*model.CPAField
+	Owner      *userBrief  `json:"owner"`
+	Delegates  []userBrief `json:"delegates"`
+	CallerRole string      `json:"caller_role"`
 }
 
-// attributeView is the JSON response describing one attribute. It
-// flattens the most useful CPA attrs so the webapp does not have to
-// reach into the generic `attrs` bag.
-type attributeView struct {
-	FieldID    string            `json:"field_id"`
-	Name       string            `json:"name"`
-	Type       string            `json:"type"`
-	Options    []attributeOption `json:"options"`
-	AccessMode string            `json:"access_mode"`
-	Visibility string            `json:"visibility"`
-	Owner      *userBrief        `json:"owner"`
-	Delegates  []userBrief       `json:"delegates"`
-	CallerRole string            `json:"caller_role"` // "owner" | "delegate" | ""
+type listAttributesResponse struct {
+	Attributes []attributeResponse `json:"attributes"`
 }
 
+// addDelegateRequest is the only plugin-specific request body the
+// attribute API exposes; everything else takes canonical model types.
+type addDelegateRequest struct {
+	UserID string `json:"user_id"`
+}
+
+type delegatesResponse struct {
+	Delegates []userBrief `json:"delegates"`
+}
+
+// userBrief is the trimmed user shape returned to the webapp for owner
+// and delegate listings. We keep it plugin-local because the public
+// model.User exposes far more than the webapp needs here.
 type userBrief struct {
 	UserID    string `json:"user_id"`
 	Username  string `json:"username"`
@@ -43,91 +51,58 @@ type userBrief struct {
 	Nickname  string `json:"nickname,omitempty"`
 }
 
-type listAttributesResponse struct {
-	Attributes []attributeView `json:"attributes"`
-}
-
-type createAttributeRequest struct {
-	Name       string            `json:"name"`
-	Type       string            `json:"type"`
-	Options    []attributeOption `json:"options"`
-	AccessMode string            `json:"access_mode"`
-}
-
-type updateAttributeRequest struct {
-	Name       *string            `json:"name,omitempty"`
-	Options    *[]attributeOption `json:"options,omitempty"`
-	AccessMode *string            `json:"access_mode,omitempty"`
-}
-
-type addDelegateRequest struct {
-	UserID string `json:"user_id"`
-}
-
-// validFieldTypes enumerates the CPA field types we accept on create.
-// Date/select/multiselect/user/multiuser are all valid Mattermost CPA
-// types per `model.PropertyFieldType*`.
-var validFieldTypes = map[string]model.PropertyFieldType{
-	string(model.PropertyFieldTypeText):        model.PropertyFieldTypeText,
-	string(model.PropertyFieldTypeSelect):      model.PropertyFieldTypeSelect,
-	string(model.PropertyFieldTypeMultiselect): model.PropertyFieldTypeMultiselect,
-	string(model.PropertyFieldTypeDate):        model.PropertyFieldTypeDate,
-	string(model.PropertyFieldTypeUser):        model.PropertyFieldTypeUser,
-	string(model.PropertyFieldTypeMultiuser):   model.PropertyFieldTypeMultiuser,
-}
-
-// validAccessModes lists the access mode strings the plugin accepts.
-// Empty string means "public" (Mattermost's default). source/shared are
-// pass-through to the Property API.
-var validAccessModes = map[string]bool{
-	model.PropertyAccessModePublic:     true,
-	model.PropertyAccessModeSourceOnly: true,
-	model.PropertyAccessModeSharedOnly: true,
-}
-
 // handleListAttributes returns every attribute the caller can manage,
 // each annotated with the caller's role ("owner" or "delegate").
-// System admins get the same view as if they were a regular caller —
+// System admins get the same view as if they were a regular caller --
 // they only see attributes for which they are explicitly listed as
 // owner or delegate, which keeps the workspace honest about the
 // delegated-management contract. Admins still have unrestricted access
-// through System Console > User Attributes.
-func (p *Plugin) handleListAttributes(w http.ResponseWriter, callerID string) {
-	records, err := p.attributesStore.listAll()
+// through System Console > User Attributes for any non-protected fields.
+func (a *API) handleListAttributes(w http.ResponseWriter, r *http.Request) {
+	callerID := callerIDFromContext(r.Context())
+
+	records, err := a.plugin.attributesStore.listAll()
 	if err != nil {
-		p.client.Log.Error("Failed to list attributes", "error", err.Error())
+		a.plugin.client.Log.Error("Failed to list attributes", "error", err.Error())
 		writeJSONError(w, http.StatusInternalServerError, "Failed to list attributes")
 		return
 	}
 
-	owners, err := p.ownersStore.list()
+	owners, err := a.plugin.ownersStore.list()
 	if err != nil {
-		p.client.Log.Error("Failed to read attribute owners", "error", err.Error())
+		a.plugin.client.Log.Error("Failed to read attribute owners", "error", err.Error())
 		writeJSONError(w, http.StatusInternalServerError, "Failed to list attributes")
 		return
 	}
 	callerIsOwner := contains(owners, callerID)
 
-	views := make([]attributeView, 0, len(records))
+	out := make([]attributeResponse, 0, len(records))
 	for _, rec := range records {
 		role := callerRoleFor(rec, callerID, callerIsOwner)
 		if role == "" {
 			continue
 		}
-		view, viewErr := p.buildAttributeView(rec, role)
+		response, viewErr := a.plugin.buildAttributeResponse(rec, role)
 		if viewErr != nil {
-			p.client.Log.Warn("Skipping attribute we cannot hydrate",
+			a.plugin.client.Log.Warn("Skipping attribute we cannot hydrate",
 				"field_id", rec.FieldID, "error", viewErr.Error())
 			continue
 		}
-		views = append(views, view)
+		out = append(out, response)
 	}
 
-	writeJSON(w, http.StatusOK, listAttributesResponse{Attributes: views})
+	writeJSON(w, http.StatusOK, listAttributesResponse{Attributes: out})
 }
 
-func (p *Plugin) handleCreateAttribute(w http.ResponseWriter, r *http.Request, callerID string) {
-	owners, err := p.ownersStore.list()
+// handleCreateAttribute accepts a model.CPAField payload and creates
+// the field with plugin attribution. The `protected` attr is forced
+// true so System Console > User Attributes cannot mutate fields the
+// plugin manages, and `source_plugin_id` is set so operators
+// inspecting the CPA store can identify the field's origin.
+func (a *API) handleCreateAttribute(w http.ResponseWriter, r *http.Request) {
+	callerID := callerIDFromContext(r.Context())
+
+	owners, err := a.plugin.ownersStore.list()
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "Failed to read attribute owners")
 		return
@@ -137,58 +112,38 @@ func (p *Plugin) handleCreateAttribute(w http.ResponseWriter, r *http.Request, c
 		return
 	}
 
-	var req createAttributeRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	var cpaField model.CPAField
+	if err := json.NewDecoder(r.Body).Decode(&cpaField); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}
 
-	name := strings.TrimSpace(req.Name)
-	if name == "" {
-		writeJSONError(w, http.StatusBadRequest, "Name is required")
-		return
+	cpaField.Name = strings.TrimSpace(cpaField.Name)
+	cpaField.GroupID = a.plugin.cpaGroupID
+	cpaField.Attrs.Protected = true
+	cpaField.Attrs.SourcePluginID = manifest.Id
+	if cpaField.Attrs.Visibility == "" {
+		cpaField.Attrs.Visibility = model.CustomProfileAttributesVisibilityAlways
 	}
-	fieldType, ok := validFieldTypes[req.Type]
-	if !ok {
-		writeJSONError(w, http.StatusBadRequest, "Unsupported attribute type")
-		return
-	}
-	accessMode := req.AccessMode
-	if !validAccessModes[accessMode] {
-		writeJSONError(w, http.StatusBadRequest, "Invalid access_mode")
-		return
-	}
-	if accessMode == model.PropertyAccessModeSharedOnly &&
-		fieldType != model.PropertyFieldTypeSelect &&
-		fieldType != model.PropertyFieldTypeMultiselect {
-		writeJSONError(w, http.StatusBadRequest, "shared_only is only valid for select/multiselect")
-		return
-	}
-	if (fieldType == model.PropertyFieldTypeSelect || fieldType == model.PropertyFieldTypeMultiselect) &&
-		len(req.Options) == 0 {
-		writeJSONError(w, http.StatusBadRequest, "select/multiselect attributes require at least one option")
+
+	if appErr := cpaField.SanitizeAndValidate(); appErr != nil {
+		writeJSONError(w, http.StatusBadRequest, appErr.Message)
 		return
 	}
 
-	field := &model.PropertyField{
-		GroupID: p.cpaGroupID,
-		Name:    name,
-		Type:    fieldType,
-		Attrs: model.StringInterface{
-			model.CustomProfileAttributesPropertyAttrsVisibility: model.CustomProfileAttributesVisibilityAlways,
-			model.PropertyAttrsAccessMode:                        accessMode,
-			// Plugin attribution lets us identify fields we manage in
-			// case operators inspect the CPA store directly.
-			model.PropertyAttrsSourcePluginID: manifest.Id,
-		},
-	}
-	if fieldType == model.PropertyFieldTypeSelect || fieldType == model.PropertyFieldTypeMultiselect {
-		field.Attrs[model.PropertyFieldAttributeOptions] = optionsForCreate(req.Options)
-	}
-
-	created, err := p.client.Property.CreatePropertyField(field)
+	pf, err := toRPCSafePropertyField(&cpaField)
 	if err != nil {
-		p.client.Log.Error("Failed to create CPA field", "error", err.Error(), "name", name)
+		writeJSONError(w, http.StatusInternalServerError, "Failed to encode attribute")
+		return
+	}
+	if err := model.ValidatePropertyFieldAccessMode(pf); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	created, err := a.plugin.client.Property.CreatePropertyField(pf)
+	if err != nil {
+		a.plugin.client.Log.Error("Failed to create CPA field", "error", err.Error(), "name", cpaField.Name)
 		writeJSONError(w, http.StatusInternalServerError, "Failed to create attribute")
 		return
 	}
@@ -198,22 +153,29 @@ func (p *Plugin) handleCreateAttribute(w http.ResponseWriter, r *http.Request, c
 		OwnerUserID: callerID,
 		Delegates:   []string{},
 	}
-	if err := p.attributesStore.upsert(rec); err != nil {
-		// Best-effort cleanup if metadata persist fails so we do not
-		// leave orphaned CPA fields around.
-		_ = p.client.Property.DeletePropertyField(p.cpaGroupID, created.ID)
-		p.client.Log.Error("Failed to persist attribute metadata", "error", err.Error())
+	if err := a.plugin.attributesStore.upsert(rec); err != nil {
+		// Best-effort cleanup if metadata persist fails so we don't
+		// leave orphaned CPA fields.
+		_ = a.plugin.client.Property.DeletePropertyField(a.plugin.cpaGroupID, created.ID)
+		a.plugin.client.Log.Error("Failed to persist attribute metadata", "error", err.Error())
 		writeJSONError(w, http.StatusInternalServerError, "Failed to record attribute owner")
 		return
 	}
 
-	p.publishAttributesChanged(callerID)
-	view, _ := p.buildAttributeView(rec, "owner")
-	writeJSON(w, http.StatusCreated, view)
+	a.plugin.publishAttributesChanged(callerID)
+	response, err := a.plugin.buildAttributeResponseFromField(rec, created, "owner")
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "Failed to load created attribute")
+		return
+	}
+	writeJSON(w, http.StatusCreated, response)
 }
 
-func (p *Plugin) handleGetAttribute(w http.ResponseWriter, callerID, fieldID string) {
-	rec, ok, err := p.attributesStore.get(fieldID)
+func (a *API) handleGetAttribute(w http.ResponseWriter, r *http.Request) {
+	callerID := callerIDFromContext(r.Context())
+	fieldID := mux.Vars(r)["field_id"]
+
+	rec, ok, err := a.plugin.attributesStore.get(fieldID)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "Failed to read attribute")
 		return
@@ -222,7 +184,7 @@ func (p *Plugin) handleGetAttribute(w http.ResponseWriter, callerID, fieldID str
 		writeJSONError(w, http.StatusNotFound, "Attribute not found")
 		return
 	}
-	owners, err := p.ownersStore.list()
+	owners, err := a.plugin.ownersStore.list()
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "Failed to read attribute owners")
 		return
@@ -232,156 +194,126 @@ func (p *Plugin) handleGetAttribute(w http.ResponseWriter, callerID, fieldID str
 		writeJSONError(w, http.StatusForbidden, "You do not have access to this attribute")
 		return
 	}
-	view, err := p.buildAttributeView(rec, role)
+	response, err := a.plugin.buildAttributeResponse(rec, role)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "Failed to load attribute")
 		return
 	}
-	writeJSON(w, http.StatusOK, view)
+	writeJSON(w, http.StatusOK, response)
 }
 
-func (p *Plugin) handleUpdateAttribute(w http.ResponseWriter, r *http.Request, callerID, fieldID string) {
-	rec, ok, err := p.attributesStore.get(fieldID)
-	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "Failed to read attribute")
-		return
-	}
-	if !ok {
-		writeJSONError(w, http.StatusNotFound, "Attribute not found")
-		return
-	}
-	if !p.callerIsOwnerOf(callerID, rec) {
-		writeJSONError(w, http.StatusForbidden, "Only the attribute owner can edit this attribute")
-		return
-	}
+// handleUpdateAttribute accepts a canonical model.PropertyFieldPatch,
+// applies it on top of the existing CPAField, re-asserts plugin
+// attribution attrs (which the patch is not allowed to drop), then
+// validates and persists. Owner authorization is enforced by the
+// `ownerOnly` middleware, so the loaded record is available on the
+// request context.
+func (a *API) handleUpdateAttribute(w http.ResponseWriter, r *http.Request) {
+	rec, _ := attributeRecordFromContext(r.Context())
 
-	var req updateAttributeRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	var patch model.PropertyFieldPatch
+	if err := json.NewDecoder(r.Body).Decode(&patch); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}
+	if patch.Name != nil {
+		trimmed := strings.TrimSpace(*patch.Name)
+		patch.Name = &trimmed
+	}
+	if err := patch.IsValid(); err != nil {
+		if appErr, ok := err.(*model.AppError); ok {
+			writeJSONError(w, http.StatusBadRequest, appErr.Message)
+			return
+		}
+		writeJSONError(w, http.StatusBadRequest, "Invalid patch")
+		return
+	}
 
-	field, err := p.client.Property.GetPropertyField(p.cpaGroupID, fieldID)
+	// Field type changes are not supported after creation; silently
+	// ignore type in the patch instead of failing so well-meaning
+	// callers that round-trip the field don't get errors.
+	patch.Type = nil
+
+	existing, err := a.plugin.client.Property.GetPropertyField(a.plugin.cpaGroupID, rec.FieldID)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "Failed to load attribute")
 		return
 	}
-	if field.Attrs == nil {
-		field.Attrs = model.StringInterface{}
+	cpaField, err := model.NewCPAFieldFromPropertyField(existing)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "Failed to parse attribute")
+		return
 	}
 
-	if req.Name != nil {
-		trimmed := strings.TrimSpace(*req.Name)
-		if trimmed == "" {
-			writeJSONError(w, http.StatusBadRequest, "Name cannot be empty")
-			return
-		}
-		field.Name = trimmed
-	}
-	if req.AccessMode != nil {
-		mode := *req.AccessMode
-		if !validAccessModes[mode] {
-			writeJSONError(w, http.StatusBadRequest, "Invalid access_mode")
-			return
-		}
-		if mode == model.PropertyAccessModeSharedOnly &&
-			field.Type != model.PropertyFieldTypeSelect &&
-			field.Type != model.PropertyFieldTypeMultiselect {
-			writeJSONError(w, http.StatusBadRequest, "shared_only is only valid for select/multiselect")
-			return
-		}
-		field.Attrs[model.PropertyAttrsAccessMode] = mode
-	}
-	if req.Options != nil {
-		if field.Type != model.PropertyFieldTypeSelect && field.Type != model.PropertyFieldTypeMultiselect {
-			writeJSONError(w, http.StatusBadRequest, "Options can only be set on select/multiselect attributes")
-			return
-		}
-		if len(*req.Options) == 0 {
-			writeJSONError(w, http.StatusBadRequest, "select/multiselect attributes require at least one option")
-			return
-		}
-		field.Attrs[model.PropertyFieldAttributeOptions] = optionsForUpdate(*req.Options)
+	if err := cpaField.Patch(&patch); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
 	}
 
-	if _, err := p.client.Property.UpdatePropertyField(p.cpaGroupID, field); err != nil {
-		p.client.Log.Error("Failed to update CPA field", "error", err.Error(), "field_id", fieldID)
+	// Re-assert plugin attribution after patching so a malicious or
+	// stale client cannot toggle protection or hijack source plugin id.
+	cpaField.Attrs.Protected = true
+	cpaField.Attrs.SourcePluginID = manifest.Id
+
+	if appErr := cpaField.SanitizeAndValidate(); appErr != nil {
+		writeJSONError(w, http.StatusBadRequest, appErr.Message)
+		return
+	}
+
+	pf, err := toRPCSafePropertyField(cpaField)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "Failed to encode attribute")
+		return
+	}
+	if err := model.ValidatePropertyFieldAccessMode(pf); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	updated, err := a.plugin.client.Property.UpdatePropertyField(a.plugin.cpaGroupID, pf)
+	if err != nil {
+		a.plugin.client.Log.Error("Failed to update CPA field", "error", err.Error(), "field_id", rec.FieldID)
 		writeJSONError(w, http.StatusInternalServerError, "Failed to update attribute")
 		return
 	}
 
-	p.publishAttributesChanged(append([]string{rec.OwnerUserID}, rec.Delegates...)...)
-	view, err := p.buildAttributeView(rec, "owner")
+	a.plugin.publishAttributesChanged(append([]string{rec.OwnerUserID}, rec.Delegates...)...)
+	response, err := a.plugin.buildAttributeResponseFromField(rec, updated, "owner")
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "Failed to load updated attribute")
 		return
 	}
-	writeJSON(w, http.StatusOK, view)
+	writeJSON(w, http.StatusOK, response)
 }
 
-func (p *Plugin) handleDeleteAttribute(w http.ResponseWriter, callerID, fieldID string) {
-	rec, ok, err := p.attributesStore.get(fieldID)
-	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "Failed to read attribute")
-		return
-	}
-	if !ok {
-		writeJSONError(w, http.StatusNotFound, "Attribute not found")
-		return
-	}
-	if !p.callerIsOwnerOf(callerID, rec) {
-		writeJSONError(w, http.StatusForbidden, "Only the attribute owner can delete this attribute")
-		return
-	}
+func (a *API) handleDeleteAttribute(w http.ResponseWriter, r *http.Request) {
+	rec, _ := attributeRecordFromContext(r.Context())
 
-	if err := p.client.Property.DeletePropertyField(p.cpaGroupID, fieldID); err != nil {
-		p.client.Log.Error("Failed to delete CPA field", "error", err.Error(), "field_id", fieldID)
+	if err := a.plugin.client.Property.DeletePropertyField(a.plugin.cpaGroupID, rec.FieldID); err != nil {
+		a.plugin.client.Log.Error("Failed to delete CPA field", "error", err.Error(), "field_id", rec.FieldID)
 		writeJSONError(w, http.StatusInternalServerError, "Failed to delete attribute")
 		return
 	}
-	if err := p.attributesStore.remove(fieldID); err != nil {
-		p.client.Log.Error("Failed to remove attribute metadata", "error", err.Error(), "field_id", fieldID)
+	if err := a.plugin.attributesStore.remove(rec.FieldID); err != nil {
+		a.plugin.client.Log.Error("Failed to remove attribute metadata", "error", err.Error(), "field_id", rec.FieldID)
 		// The CPA field is already gone; surface 500 so the UI can
 		// reload from server state.
 		writeJSONError(w, http.StatusInternalServerError, "Attribute deleted but metadata cleanup failed")
 		return
 	}
 
-	p.publishAttributesChanged(append([]string{rec.OwnerUserID}, rec.Delegates...)...)
+	a.plugin.publishAttributesChanged(append([]string{rec.OwnerUserID}, rec.Delegates...)...)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-func (p *Plugin) handleListDelegates(w http.ResponseWriter, callerID, fieldID string) {
-	rec, ok, err := p.attributesStore.get(fieldID)
-	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "Failed to read attribute")
-		return
-	}
-	if !ok {
-		writeJSONError(w, http.StatusNotFound, "Attribute not found")
-		return
-	}
-	if !p.callerIsOwnerOf(callerID, rec) {
-		writeJSONError(w, http.StatusForbidden, "Only the attribute owner can manage delegates")
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string][]userBrief{"delegates": p.hydrateUsers(rec.Delegates)})
+func (a *API) handleListDelegates(w http.ResponseWriter, r *http.Request) {
+	rec, _ := attributeRecordFromContext(r.Context())
+	writeJSON(w, http.StatusOK, delegatesResponse{Delegates: a.plugin.hydrateUsers(rec.Delegates)})
 }
 
-func (p *Plugin) handleAddDelegate(w http.ResponseWriter, r *http.Request, callerID, fieldID string) {
-	rec, ok, err := p.attributesStore.get(fieldID)
-	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "Failed to read attribute")
-		return
-	}
-	if !ok {
-		writeJSONError(w, http.StatusNotFound, "Attribute not found")
-		return
-	}
-	if !p.callerIsOwnerOf(callerID, rec) {
-		writeJSONError(w, http.StatusForbidden, "Only the attribute owner can manage delegates")
-		return
-	}
+func (a *API) handleAddDelegate(w http.ResponseWriter, r *http.Request) {
+	callerID := callerIDFromContext(r.Context())
+	rec, _ := attributeRecordFromContext(r.Context())
 
 	var req addDelegateRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -397,59 +329,50 @@ func (p *Plugin) handleAddDelegate(w http.ResponseWriter, r *http.Request, calle
 		return
 	}
 
-	user, err := p.client.User.Get(req.UserID)
+	user, err := a.plugin.client.User.Get(req.UserID)
 	if err != nil || user == nil || user.DeleteAt != 0 {
 		writeJSONError(w, http.StatusBadRequest, "User does not exist")
 		return
 	}
 
 	wasDelegate := contains(rec.Delegates, req.UserID)
-	rec, err = p.attributesStore.addDelegate(fieldID, req.UserID)
+	updated, err := a.plugin.attributesStore.addDelegate(rec.FieldID, req.UserID)
 	if err != nil {
-		p.client.Log.Error("Failed to add delegate", "error", err.Error())
+		a.plugin.client.Log.Error("Failed to add delegate", "error", err.Error())
 		writeJSONError(w, http.StatusInternalServerError, "Failed to add delegate")
 		return
 	}
 	if !wasDelegate {
-		p.publishAccessChanged(req.UserID)
-		p.publishAttributesChanged(req.UserID, callerID)
+		a.plugin.publishAccessChanged(req.UserID)
+		a.plugin.publishAttributesChanged(req.UserID, callerID)
 	}
-	writeJSON(w, http.StatusOK, map[string][]userBrief{"delegates": p.hydrateUsers(rec.Delegates)})
+	writeJSON(w, http.StatusOK, delegatesResponse{Delegates: a.plugin.hydrateUsers(updated.Delegates)})
 }
 
-func (p *Plugin) handleRemoveDelegate(w http.ResponseWriter, callerID, fieldID, userID string) {
-	rec, ok, err := p.attributesStore.get(fieldID)
-	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "Failed to read attribute")
-		return
-	}
-	if !ok {
-		writeJSONError(w, http.StatusNotFound, "Attribute not found")
-		return
-	}
-	if !p.callerIsOwnerOf(callerID, rec) {
-		writeJSONError(w, http.StatusForbidden, "Only the attribute owner can manage delegates")
-		return
-	}
+func (a *API) handleRemoveDelegate(w http.ResponseWriter, r *http.Request) {
+	callerID := callerIDFromContext(r.Context())
+	rec, _ := attributeRecordFromContext(r.Context())
+	userID := mux.Vars(r)["user_id"]
+
 	if !model.IsValidId(userID) {
 		writeJSONError(w, http.StatusBadRequest, "Invalid user_id")
 		return
 	}
 
 	wasDelegate := contains(rec.Delegates, userID)
-	rec, err = p.attributesStore.removeDelegate(fieldID, userID)
+	updated, err := a.plugin.attributesStore.removeDelegate(rec.FieldID, userID)
 	if err != nil {
-		p.client.Log.Error("Failed to remove delegate", "error", err.Error())
+		a.plugin.client.Log.Error("Failed to remove delegate", "error", err.Error())
 		writeJSONError(w, http.StatusInternalServerError, "Failed to remove delegate")
 		return
 	}
 	if wasDelegate {
 		// Recompute their delegate-anywhere status to potentially hide
 		// the product-switcher entry.
-		p.publishAccessChanged(userID)
-		p.publishAttributesChanged(userID, callerID)
+		a.plugin.publishAccessChanged(userID)
+		a.plugin.publishAttributesChanged(userID, callerID)
 	}
-	writeJSON(w, http.StatusOK, map[string][]userBrief{"delegates": p.hydrateUsers(rec.Delegates)})
+	writeJSON(w, http.StatusOK, delegatesResponse{Delegates: a.plugin.hydrateUsers(updated.Delegates)})
 }
 
 // callerRoleFor returns "owner" if the caller created this attribute
@@ -463,6 +386,105 @@ func callerRoleFor(rec attributeRecord, callerID string, callerIsOwner bool) str
 		return "delegate"
 	}
 	return ""
+}
+
+// toRPCSafePropertyField converts a CPAField into a PropertyField whose
+// `Attrs` map contains only gob-encodable values. The canonical
+// `CPAField.ToPropertyField()` puts the typed
+// `model.PropertyOptions[*CustomProfileAttributesSelectOption]` slice
+// directly into `attrs["options"]`; the plugin RPC layer (which uses
+// encoding/gob) doesn't have that generic type registered and refuses
+// to encode it. JSON-roundtripping the attrs flattens every value into
+// plain []any / map[string]any / scalar types that gob handles.
+func toRPCSafePropertyField(cpaField *model.CPAField) (*model.PropertyField, error) {
+	pf := cpaField.ToPropertyField()
+	raw, err := json.Marshal(pf.Attrs)
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to marshal CPA field attrs")
+	}
+	var attrs model.StringInterface
+	if err := json.Unmarshal(raw, &attrs); err != nil {
+		return nil, errors.Wrap(err, "failed to unmarshal CPA field attrs")
+	}
+	pf.Attrs = attrs
+	return pf, nil
+}
+
+// repairAttributeProtection walks every CPA field tracked in the
+// plugin KV store and ensures it carries `attrs.protected = true` and
+// `attrs.source_plugin_id = manifest.Id`. This makes the plugin
+// self-healing: fields created before protection was added (or
+// inadvertently stripped) get re-locked on the next activation so the
+// System Console can no longer mutate them. We patch through the
+// canonical CPAField path so the access-control layer signs off on
+// each update -- if a field is already protected by some other
+// plugin, the call fails fast and we simply log it.
+func (p *Plugin) repairAttributeProtection() error {
+	records, err := p.attributesStore.listAll()
+	if err != nil {
+		return errors.Wrap(err, "failed to list attribute records")
+	}
+
+	var firstErr error
+	for _, rec := range records {
+		field, err := p.client.Property.GetPropertyField(p.cpaGroupID, rec.FieldID)
+		if err != nil {
+			p.client.Log.Warn("Skipping protection repair for missing field",
+				"field_id", rec.FieldID, "error", err.Error())
+			continue
+		}
+
+		cpaField, err := model.NewCPAFieldFromPropertyField(field)
+		if err != nil {
+			p.client.Log.Warn("Skipping protection repair for unparseable field",
+				"field_id", rec.FieldID, "error", err.Error())
+			continue
+		}
+
+		// Already in the desired state -- nothing to do.
+		if cpaField.Attrs.Protected && cpaField.Attrs.SourcePluginID == manifest.Id {
+			continue
+		}
+
+		// If the field is already claimed by another plugin we must
+		// not touch it; surface a warning so the operator can clean up.
+		if cpaField.Attrs.SourcePluginID != "" && cpaField.Attrs.SourcePluginID != manifest.Id {
+			p.client.Log.Warn("Refusing to repair attribute owned by another plugin",
+				"field_id", rec.FieldID,
+				"source_plugin_id", cpaField.Attrs.SourcePluginID)
+			continue
+		}
+
+		cpaField.Attrs.Protected = true
+		cpaField.Attrs.SourcePluginID = manifest.Id
+
+		if appErr := cpaField.SanitizeAndValidate(); appErr != nil {
+			p.client.Log.Warn("Skipping protection repair after validation failure",
+				"field_id", rec.FieldID, "error", appErr.Error())
+			continue
+		}
+
+		pf, err := toRPCSafePropertyField(cpaField)
+		if err != nil {
+			p.client.Log.Warn("Failed to encode attribute for repair",
+				"field_id", rec.FieldID, "error", err.Error())
+			continue
+		}
+
+		if _, err := p.client.Property.UpdatePropertyField(p.cpaGroupID, pf); err != nil {
+			p.client.Log.Warn("Failed to repair attribute protection",
+				"field_id", rec.FieldID, "error", err.Error())
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+
+		p.client.Log.Info("Marked attribute as plugin-protected",
+			"field_id", rec.FieldID, "name", cpaField.Name)
+	}
+
+	return firstErr
 }
 
 // callerIsOwnerOf is the strict authorization check used by mutating
@@ -480,25 +502,27 @@ func (p *Plugin) callerIsOwnerOf(callerID string, rec attributeRecord) bool {
 	return contains(owners, callerID)
 }
 
-// buildAttributeView hydrates a record with the live CPA field schema
-// and user briefs so the webapp does not need to make a second call.
-func (p *Plugin) buildAttributeView(rec attributeRecord, callerRole string) (attributeView, error) {
+// buildAttributeResponse fetches the live CPA schema and wraps it in
+// the plugin's delegation envelope.
+func (p *Plugin) buildAttributeResponse(rec attributeRecord, callerRole string) (attributeResponse, error) {
 	field, err := p.client.Property.GetPropertyField(p.cpaGroupID, rec.FieldID)
 	if err != nil {
-		return attributeView{}, err
+		return attributeResponse{}, err
 	}
-	view := attributeView{
-		FieldID:    rec.FieldID,
-		Name:       field.Name,
-		Type:       string(field.Type),
-		Options:    extractOptionViews(field.Attrs),
-		AccessMode: stringAttr(field.Attrs, model.PropertyAttrsAccessMode),
-		Visibility: stringAttr(field.Attrs, model.CustomProfileAttributesPropertyAttrsVisibility),
+	return p.buildAttributeResponseFromField(rec, field, callerRole)
+}
+
+func (p *Plugin) buildAttributeResponseFromField(rec attributeRecord, field *model.PropertyField, callerRole string) (attributeResponse, error) {
+	cpaField, err := model.NewCPAFieldFromPropertyField(field)
+	if err != nil {
+		return attributeResponse{}, errors.Wrap(err, "failed to convert PropertyField to CPAField")
+	}
+	return attributeResponse{
+		CPAField:   cpaField,
 		Owner:      p.userBriefForID(rec.OwnerUserID),
 		Delegates:  p.hydrateUsers(rec.Delegates),
 		CallerRole: callerRole,
-	}
-	return view, nil
+	}, nil
 }
 
 func (p *Plugin) hydrateUsers(ids []string) []userBrief {
@@ -529,81 +553,4 @@ func (p *Plugin) userBriefForID(id string) *userBrief {
 		LastName:  user.LastName,
 		Nickname:  user.Nickname,
 	}
-}
-
-// optionsForCreate maps the request options into the `[]any` shape the
-// Property API expects. IDs are intentionally dropped on create so
-// Mattermost generates fresh option IDs.
-func optionsForCreate(in []attributeOption) []interface{} {
-	out := make([]interface{}, 0, len(in))
-	for _, opt := range in {
-		entry := map[string]interface{}{"name": opt.Name}
-		if opt.Color != "" {
-			entry["color"] = opt.Color
-		}
-		out = append(out, entry)
-	}
-	return out
-}
-
-// optionsForUpdate preserves existing option IDs while letting callers
-// add/remove options. The Property API accepts a mix of `{id,name}`
-// for existing options and `{name}` for new ones; new options receive
-// freshly generated IDs.
-func optionsForUpdate(in []attributeOption) []interface{} {
-	out := make([]interface{}, 0, len(in))
-	for _, opt := range in {
-		entry := map[string]interface{}{"name": opt.Name}
-		if opt.ID != "" {
-			entry["id"] = opt.ID
-		}
-		if opt.Color != "" {
-			entry["color"] = opt.Color
-		}
-		out = append(out, entry)
-	}
-	return out
-}
-
-func extractOptionViews(attrs model.StringInterface) []attributeOption {
-	if attrs == nil {
-		return []attributeOption{}
-	}
-	raw, ok := attrs[model.PropertyFieldAttributeOptions]
-	if !ok {
-		return []attributeOption{}
-	}
-	encoded, err := json.Marshal(raw)
-	if err != nil {
-		return []attributeOption{}
-	}
-	var generic []map[string]interface{}
-	if err := json.Unmarshal(encoded, &generic); err != nil {
-		return []attributeOption{}
-	}
-	out := make([]attributeOption, 0, len(generic))
-	for _, opt := range generic {
-		view := attributeOption{}
-		if id, ok := opt["id"].(string); ok {
-			view.ID = id
-		}
-		if name, ok := opt["name"].(string); ok {
-			view.Name = name
-		}
-		if color, ok := opt["color"].(string); ok {
-			view.Color = color
-		}
-		out = append(out, view)
-	}
-	return out
-}
-
-func stringAttr(attrs model.StringInterface, key string) string {
-	if attrs == nil {
-		return ""
-	}
-	if v, ok := attrs[key].(string); ok {
-		return v
-	}
-	return ""
 }

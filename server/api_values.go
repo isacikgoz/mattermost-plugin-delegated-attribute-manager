@@ -7,110 +7,95 @@ import (
 	"encoding/json"
 	"net/http"
 
+	"github.com/gorilla/mux"
 	"github.com/mattermost/mattermost/server/public/model"
 )
 
-// userValueView is one CPA value the caller is allowed to see for a
-// target user. Value is passed through as raw JSON so the webapp can
-// render it the same way Mattermost does (string for single types,
-// array of strings for multi).
-type userValueView struct {
-	FieldID    string          `json:"field_id"`
-	Name       string          `json:"name"`
-	Type       string          `json:"type"`
-	Value      json.RawMessage `json:"value"`
-	CallerRole string          `json:"caller_role"`
-}
+// userValuesResponse mirrors the shape mattermost-server's User
+// Attributes API returns from `GET /users/{user_id}/custom_profile_attributes`:
+// a flat field_id -> raw JSON value map. Schema metadata (name/type/
+// options) is fetched separately from the attributes list endpoint and
+// joined client-side by field id.
+type userValuesResponse map[string]json.RawMessage
 
-type userValuesResponse struct {
-	UserID string          `json:"user_id"`
-	Values []userValueView `json:"values"`
-}
+// userValuesPatchRequest is the patch body sent by the webapp; same
+// shape mattermost-server uses for `PATCH /custom_profile_attributes/values`.
+type userValuesPatchRequest map[string]json.RawMessage
 
-// userValuesPatchRequest accepts a simple field_id -> raw-json map.
-// The webapp sends one entry per field; the value should already be
-// JSON-encoded the way the Property API expects (a JSON string for
-// single types, a JSON array for multi).
-type userValuesPatchRequest struct {
-	Values map[string]json.RawMessage `json:"values"`
-}
+// handleGetUserValues returns CPA values for the target user, filtered
+// to attributes the caller can manage. Each value is the raw JSON the
+// CPA store returned, so the webapp can render single/multi types
+// without server-side coercion.
+func (a *API) handleGetUserValues(w http.ResponseWriter, r *http.Request) {
+	callerID := callerIDFromContext(r.Context())
+	targetUserID := mux.Vars(r)["user_id"]
 
-// handleGetUserValues returns the current CPA values for the target
-// user, filtered to attributes the caller can manage. Each entry is
-// labelled with the caller's role so the webapp can decide whether to
-// render the editor as read-only.
-func (p *Plugin) handleGetUserValues(w http.ResponseWriter, callerID, targetUserID string) {
 	if !model.IsValidId(targetUserID) {
 		writeJSONError(w, http.StatusBadRequest, "Invalid user_id")
 		return
 	}
-	target, err := p.client.User.Get(targetUserID)
+	target, err := a.plugin.client.User.Get(targetUserID)
 	if err != nil || target == nil {
 		writeJSONError(w, http.StatusNotFound, "User not found")
 		return
 	}
 
-	manageable, err := p.attributesManageableBy(callerID)
+	manageable, err := a.plugin.attributesManageableBy(callerID)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "Failed to load accessible attributes")
 		return
 	}
 	if len(manageable) == 0 {
-		writeJSON(w, http.StatusOK, userValuesResponse{UserID: targetUserID, Values: []userValueView{}})
+		writeJSON(w, http.StatusOK, userValuesResponse{})
 		return
 	}
 
-	values, err := p.client.Property.SearchPropertyValues(p.cpaGroupID, model.PropertyValueSearchOpts{
-		TargetType: "user",
+	values, err := a.plugin.client.Property.SearchPropertyValues(a.plugin.cpaGroupID, model.PropertyValueSearchOpts{
+		TargetType: model.PropertyValueTargetTypeUser,
 		TargetIDs:  []string{targetUserID},
 		PerPage:    200,
 	})
 	if err != nil {
-		p.client.Log.Error("Failed to read CPA values", "error", err.Error())
+		a.plugin.client.Log.Error("Failed to read CPA values", "error", err.Error())
 		writeJSONError(w, http.StatusInternalServerError, "Failed to read attribute values")
 		return
 	}
 
-	byField := make(map[string]json.RawMessage, len(values))
+	manageableSet := make(map[string]struct{}, len(manageable))
+	for _, m := range manageable {
+		manageableSet[m.record.FieldID] = struct{}{}
+	}
+
+	out := userValuesResponse{}
 	for _, v := range values {
 		if v.DeleteAt != 0 {
 			continue
 		}
-		byField[v.FieldID] = v.Value
-	}
-
-	out := make([]userValueView, 0, len(manageable))
-	for _, m := range manageable {
-		view, err := p.buildAttributeView(m.record, m.role)
-		if err != nil {
+		if _, ok := manageableSet[v.FieldID]; !ok {
 			continue
 		}
-		raw, ok := byField[m.record.FieldID]
-		if !ok {
-			raw = json.RawMessage("null")
-		}
-		out = append(out, userValueView{
-			FieldID:    m.record.FieldID,
-			Name:       view.Name,
-			Type:       view.Type,
-			Value:      raw,
-			CallerRole: m.role,
-		})
+		out[v.FieldID] = v.Value
 	}
 
-	writeJSON(w, http.StatusOK, userValuesResponse{UserID: targetUserID, Values: out})
+	writeJSON(w, http.StatusOK, out)
 }
 
-// handleSetUserValues upserts the supplied CPA values for the target
-// user. Each requested field is checked against the caller's
-// accessible-attribute set; any field the caller cannot manage causes
-// the entire request to fail with 403 so partial writes never happen.
-func (p *Plugin) handleSetUserValues(w http.ResponseWriter, r *http.Request, callerID, targetUserID string) {
+// handleSetUserValues upserts CPA values for the target user. The
+// request body is a field_id -> raw JSON value map, matching the
+// mattermost-server CPA values patch endpoint. Each requested field is
+// authorized against the caller's manageable set; any disallowed field
+// causes the entire request to fail with 403 so partial writes never
+// happen. Each value is sanitized and validated against its field's
+// declared type via the canonical `model.SanitizeAndValidatePropertyValue`.
+func (a *API) handleSetUserValues(w http.ResponseWriter, r *http.Request) {
+	callerID := callerIDFromContext(r.Context())
+	targetUserID := mux.Vars(r)["user_id"]
+
 	if !model.IsValidId(targetUserID) {
 		writeJSONError(w, http.StatusBadRequest, "Invalid user_id")
 		return
 	}
-	target, err := p.client.User.Get(targetUserID)
+	target, err := a.plugin.client.User.Get(targetUserID)
 	if err != nil || target == nil {
 		writeJSONError(w, http.StatusNotFound, "User not found")
 		return
@@ -121,12 +106,12 @@ func (p *Plugin) handleSetUserValues(w http.ResponseWriter, r *http.Request, cal
 		writeJSONError(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}
-	if len(req.Values) == 0 {
-		writeJSON(w, http.StatusOK, userValuesResponse{UserID: targetUserID, Values: []userValueView{}})
+	if len(req) == 0 {
+		writeJSON(w, http.StatusOK, userValuesResponse{})
 		return
 	}
 
-	manageable, err := p.attributesManageableBy(callerID)
+	manageable, err := a.plugin.attributesManageableBy(callerID)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "Failed to load accessible attributes")
 		return
@@ -136,36 +121,60 @@ func (p *Plugin) handleSetUserValues(w http.ResponseWriter, r *http.Request, cal
 		manageableSet[m.record.FieldID] = m
 	}
 
-	// Authorization first — any disallowed field aborts the write.
-	for fieldID := range req.Values {
+	// Authorize first -- any disallowed field aborts the write.
+	for fieldID := range req {
 		if _, ok := manageableSet[fieldID]; !ok {
 			writeJSONError(w, http.StatusForbidden, "You do not have access to one or more requested attributes")
 			return
 		}
 	}
 
-	upserts := make([]*model.PropertyValue, 0, len(req.Values))
-	for fieldID, raw := range req.Values {
+	upserts := make([]*model.PropertyValue, 0, len(req))
+	for fieldID, raw := range req {
 		if len(raw) == 0 {
 			raw = json.RawMessage("null")
 		}
+
+		// Validate the value against the field's declared type and
+		// (for select/multiselect) its option set.
+		field, getErr := a.plugin.client.Property.GetPropertyField(a.plugin.cpaGroupID, fieldID)
+		if getErr != nil {
+			writeJSONError(w, http.StatusBadRequest, "Unknown attribute")
+			return
+		}
+		cpaField, convErr := model.NewCPAFieldFromPropertyField(field)
+		if convErr != nil {
+			writeJSONError(w, http.StatusInternalServerError, "Failed to load attribute schema")
+			return
+		}
+		// `null` and empty arrays clear the value; let those through
+		// without type validation since they don't carry data.
+		if !isNullOrEmpty(raw) {
+			sanitized, validateErr := model.SanitizeAndValidatePropertyValue(cpaField, raw)
+			if validateErr != nil {
+				writeJSONError(w, http.StatusBadRequest, validateErr.Error())
+				return
+			}
+			raw = sanitized
+		}
+
 		upserts = append(upserts, &model.PropertyValue{
 			TargetID:   targetUserID,
-			TargetType: "user",
-			GroupID:    p.cpaGroupID,
+			TargetType: model.PropertyValueTargetTypeUser,
+			GroupID:    a.plugin.cpaGroupID,
 			FieldID:    fieldID,
 			Value:      raw,
 		})
 	}
 
-	if _, err := p.client.Property.UpsertPropertyValues(upserts); err != nil {
-		p.client.Log.Error("Failed to upsert CPA values", "error", err.Error(),
+	if _, err := a.plugin.client.Property.UpsertPropertyValues(upserts); err != nil {
+		a.plugin.client.Log.Error("Failed to upsert CPA values", "error", err.Error(),
 			"caller_id", callerID, "target_id", targetUserID)
 		writeJSONError(w, http.StatusInternalServerError, "Failed to save attribute values")
 		return
 	}
 
-	p.handleGetUserValues(w, callerID, targetUserID)
+	a.handleGetUserValues(w, r)
 }
 
 // manageableAttribute pairs the metadata record with the caller's role
@@ -195,4 +204,28 @@ func (p *Plugin) attributesManageableBy(callerID string) ([]manageableAttribute,
 		out = append(out, manageableAttribute{record: rec, role: role})
 	}
 	return out, nil
+}
+
+// isNullOrEmpty reports whether the raw JSON value represents an empty
+// payload that should not be type-validated (null, empty string, empty
+// array). The CPA store handles these as "clear value".
+func isNullOrEmpty(raw json.RawMessage) bool {
+	trimmed := trimJSONWhitespace(raw)
+	switch string(trimmed) {
+	case "", "null", "\"\"", "[]":
+		return true
+	}
+	return false
+}
+
+func trimJSONWhitespace(raw json.RawMessage) json.RawMessage {
+	out := make([]byte, 0, len(raw))
+	for _, b := range raw {
+		switch b {
+		case ' ', '\t', '\n', '\r':
+			continue
+		}
+		out = append(out, b)
+	}
+	return out
 }

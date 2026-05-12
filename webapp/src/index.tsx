@@ -22,6 +22,31 @@ const productBaseURL = '/delegated-attributes';
 const productSwitcherIcon = 'account-multiple-outline';
 const productSwitcherText = 'Attribute Manager';
 
+// localStorage key used to remember -- across page refreshes -- whether
+// the current user previously had access. The product MUST be
+// registered synchronously inside `initialize()` for deep links and
+// refreshes on `/delegated-attributes` to be matched by the SPA router;
+// otherwise Mattermost interprets the path as a team name and redirects
+// to /error?type=team_not_found before our async access check resolves.
+const accessCacheKey = `${manifest.id}.has_access`;
+
+function readCachedAccess(): boolean {
+    try {
+        return window.localStorage.getItem(accessCacheKey) === '1';
+    } catch {
+        return false;
+    }
+}
+
+function writeCachedAccess(hasAccess: boolean) {
+    try {
+        window.localStorage.setItem(accessCacheKey, hasAccess ? '1' : '0');
+    } catch {
+        // Storage is unavailable (private mode, quota, etc.); the
+        // worst-case is that the next refresh re-checks via API.
+    }
+}
+
 export default class Plugin {
     private productID: string | null = null;
 
@@ -35,15 +60,23 @@ export default class Plugin {
             {showTitle: true},
         );
 
-        // Gate the product-switcher entry on owner-or-delegate status.
+        // Register the product synchronously when the cached access
+        // bit says we should. This keeps deep-linking and page refresh
+        // working on `/delegated-attributes`. We still validate via
+        // /api/v1/me below and unregister if the cache is stale.
+        if (readCachedAccess()) {
+            this.registerProduct(registry);
+        }
+
         try {
             const me = await api.me();
-            if (me.is_owner || me.is_delegate) {
-                this.registerProduct(registry);
-            }
+            const hasAccess = me.is_owner || me.is_delegate;
+            writeCachedAccess(hasAccess);
+            this.syncProductRegistration(registry, hasAccess);
         } catch {
-            // Failures here just leave the entry hidden; admins can
-            // still reach the System Console picker.
+            // Keep whatever registration state we already have on
+            // transient failures; the next refresh / WS event will
+            // reconcile.
         }
 
         // Re-evaluate registration when the calling user gains or
@@ -51,7 +84,9 @@ export default class Plugin {
         const handler = async () => {
             try {
                 const me = await api.me();
-                this.syncProductRegistration(registry, me.is_owner || me.is_delegate);
+                const hasAccess = me.is_owner || me.is_delegate;
+                writeCachedAccess(hasAccess);
+                this.syncProductRegistration(registry, hasAccess);
             } catch {
                 // Ignore — keep current registration on transient failures.
             }

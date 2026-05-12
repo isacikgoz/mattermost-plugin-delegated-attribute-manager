@@ -1,16 +1,3 @@
-// When our product is the active route Mattermost still renders its
-// global header (with the product-switcher icon) but styles those
-// controls for the dark team sidebar background — which we don't have.
-// Re-tint them against our light page so the existing 3x3 product
-// switcher remains visible and clickable.
-body:has(.AttributeManagerPage) {
-    #global-header {
-        background: rgba(63, 67, 80, 0.04);
-        border-bottom: 1px solid rgba(63, 67, 80, 0.08);
-        --sidebar-text-rgb: 63, 67, 80;
-    }
-}
-
 .AttributeManagerPage {
     display: flex;
     flex-direction: column;
@@ -70,7 +57,7 @@ body:has(.AttributeManagerPage) {
         display: flex;
         gap: 4px;
         margin-top: 16px;
-        border-bottom: 1px solid rgba(63, 67, 80, 0.16);
+        border-bottom: 1px solid rgba(var(--center-channel-color-rgb, 63, 67, 80), 0.16);
     }
 
     &__tab {
@@ -89,7 +76,7 @@ body:has(.AttributeManagerPage) {
         }
 
         &:hover:not(.is-active) {
-            background: rgba(63, 67, 80, 0.06);
+            background: rgba(var(--center-channel-color-rgb, 63, 67, 80), 0.06);
         }
     }
 
@@ -137,123 +124,195 @@ body:has(.AttributeManagerPage) {
     }
 }
 
-.AttrTab,
-.UsersTab {
-    display: grid;
-    grid-template-columns: minmax(280px, 320px) 1fr;
+.AttrTable,
+.UsersTable {
+    display: flex;
+    flex-direction: column;
     gap: 16px;
     height: 100%;
     min-height: 0;
+    overflow-y: auto;
+    padding-right: 4px;
 
-    &__sidebar {
+    &__header {
         display: flex;
-        flex-direction: column;
-        gap: 12px;
-        padding: 16px;
-        border: 1px solid rgba(63, 67, 80, 0.12);
-        border-radius: 8px;
-        background: rgba(63, 67, 80, 0.03);
-        overflow: hidden;
-    }
-
-    &__sidebar-header {
-        display: flex;
-        align-items: center;
+        align-items: flex-start;
         justify-content: space-between;
-        gap: 8px;
+        gap: 16px;
 
         h3 {
-            margin: 0;
-            font-size: 14px;
+            margin: 0 0 4px;
+            font-size: 16px;
+            font-weight: 600;
+        }
+    }
+
+    &__hint {
+        margin: 0;
+        max-width: 640px;
+        font-size: 13px;
+        opacity: 0.7;
+    }
+
+    &__scroll {
+        border: 1px solid rgba(var(--center-channel-color-rgb, 63, 67, 80), 0.12);
+        border-radius: 8px;
+        overflow: auto;
+    }
+
+    &__table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 13px;
+
+        thead {
+            background: rgba(var(--center-channel-color-rgb, 63, 67, 80), 0.04);
+        }
+
+        th {
+            padding: 10px 12px;
+            text-align: left;
+            font-size: 12px;
             font-weight: 600;
             text-transform: uppercase;
             letter-spacing: 0.04em;
-            opacity: 0.6;
+            color: rgba(var(--center-channel-color-rgb, 63, 67, 80), 0.72);
+            border-bottom: 1px solid rgba(var(--center-channel-color-rgb, 63, 67, 80), 0.08);
+        }
+
+        td {
+            padding: 10px 12px;
+            vertical-align: middle;
+            border-bottom: 1px solid rgba(var(--center-channel-color-rgb, 63, 67, 80), 0.06);
+        }
+
+        tbody tr:last-child td {
+            border-bottom: 0;
+        }
+
+        tbody tr:hover {
+            background: rgba(var(--center-channel-color-rgb, 63, 67, 80), 0.03);
         }
     }
 
-    &__list {
-        flex: 1;
-        margin: 0;
-        padding: 0;
-        list-style: none;
-        overflow-y: auto;
+    &__empty-row {
+        padding: 24px 16px !important;
+        font-style: italic;
+        opacity: 0.7;
+        text-align: center;
     }
 
-    &__list-item {
+    &__name {
         display: flex;
-        flex-direction: column;
-        align-items: flex-start;
-        width: 100%;
-        padding: 8px 10px;
-        border: 0;
-        background: transparent;
-        text-align: left;
-        cursor: pointer;
-        border-radius: 4px;
-        color: inherit;
-
-        &:hover {
-            background: rgba(63, 67, 80, 0.06);
-        }
-
-        &.is-active {
-            background: rgba(28, 88, 217, 0.12);
-            color: rgb(28, 88, 217);
-        }
+        align-items: center;
+        gap: 8px;
     }
 
-    &__list-name {
+    &__name-text {
         font-weight: 600;
+    }
+
+    &__type-badge {
+        display: inline-block;
+        padding: 2px 8px;
+        border-radius: 4px;
+        background: rgba(var(--center-channel-color-rgb, 63, 67, 80), 0.06);
+        color: rgba(var(--center-channel-color-rgb, 63, 67, 80), 0.85);
+        font-size: 12px;
+        font-weight: 600;
+    }
+
+    &__chip-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+    }
+
+    &__inline-chip {
+        display: inline-block;
+        padding: 1px 8px;
+        border-radius: 10px;
+        background: rgba(var(--button-bg-rgb, 28, 88, 217), 0.1);
+        color: var(--button-bg, rgb(28, 88, 217));
+        font-size: 12px;
+        font-weight: 600;
+    }
+
+    &__muted {
+        color: rgba(var(--center-channel-color-rgb, 63, 67, 80), 0.5);
+        font-size: 12px;
+    }
+
+    &__delegate-count {
+        font-size: 12px;
+        font-weight: 600;
+        color: rgba(var(--center-channel-color-rgb, 63, 67, 80), 0.85);
+    }
+
+    &__owner {
         font-size: 13px;
     }
 
-    &__list-meta {
-        display: flex;
-        gap: 6px;
+    &__actions-col {
+        width: 1%;
+        white-space: nowrap;
+        text-align: right;
+    }
+
+    &__row-actions {
+        display: inline-flex;
+        gap: 4px;
+        justify-content: flex-end;
+    }
+
+    &__icon-button {
+        display: inline-flex;
         align-items: center;
-        font-size: 12px;
-        opacity: 0.7;
-    }
+        justify-content: center;
+        width: 28px;
+        height: 28px;
+        padding: 0;
+        border: 0;
+        border-radius: 4px;
+        background: transparent;
+        color: inherit;
+        cursor: pointer;
 
-    &__placeholder {
-        padding: 12px 4px;
-        font-size: 12px;
-        font-style: italic;
-        opacity: 0.7;
-    }
-
-    &__detail {
-        height: 100%;
-        min-height: 0;
-        overflow-y: auto;
-        padding: 0 0 32px;
-    }
-
-    &__empty {
-        padding: 32px 16px;
-        max-width: 520px;
-        opacity: 0.85;
-
-        h2 {
-            margin: 0 0 8px;
-            font-size: 18px;
+        &:hover:not(:disabled) {
+            background: rgba(var(--center-channel-color-rgb, 63, 67, 80), 0.08);
         }
 
-        p {
-            font-size: 13px;
+        &:disabled {
+            opacity: 0.4;
+            cursor: not-allowed;
+        }
+
+        &--danger:hover:not(:disabled) {
+            background: rgba(var(--error-text-rgb, 210, 75, 78), 0.12);
+            color: var(--error-text, rgb(210, 75, 78));
+        }
+
+        i {
+            font-size: 16px;
         }
     }
 
     &__primary-button,
     &__secondary-button,
     &__danger-button {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
         padding: 6px 12px;
         border-radius: 4px;
         font-size: 12px;
         font-weight: 600;
         cursor: pointer;
         border: 0;
+
+        i {
+            font-size: 14px;
+        }
     }
 
     &__primary-button {
@@ -267,7 +326,7 @@ body:has(.AttributeManagerPage) {
     }
 
     &__secondary-button {
-        background: rgba(63, 67, 80, 0.08);
+        background: rgba(var(--center-channel-color-rgb, 63, 67, 80), 0.08);
         color: inherit;
 
         &:disabled {
@@ -277,50 +336,71 @@ body:has(.AttributeManagerPage) {
     }
 
     &__danger-button {
-        background: rgba(210, 75, 78, 0.12);
-        color: rgb(210, 75, 78);
+        background: rgba(var(--error-text-rgb, 210, 75, 78), 0.12);
+        color: var(--error-text, rgb(210, 75, 78));
 
         &:disabled {
             opacity: 0.5;
             cursor: not-allowed;
         }
     }
-
-    &__error {
-        padding: 8px;
-        border-radius: 4px;
-        background: rgba(210, 75, 78, 0.1);
-        color: rgb(210, 75, 78);
-        font-size: 12px;
-    }
 }
 
-.UsersTab {
+.UsersTable {
+    &__search-wrap {
+        position: relative;
+        flex: 0 0 320px;
+        min-width: 240px;
+    }
+
+    &__search-icon {
+        position: absolute;
+        left: 8px;
+        top: 50%;
+        transform: translateY(-50%);
+        font-size: 14px;
+        opacity: 0.5;
+        pointer-events: none;
+    }
+
     &__search {
         width: 100%;
+        padding-left: 28px;
+    }
+
+    &__row.is-active {
+        background: rgba(var(--button-bg-rgb, 28, 88, 217), 0.08) !important;
     }
 
     &__pager {
         display: flex;
         align-items: center;
         justify-content: space-between;
-        padding-top: 8px;
-        border-top: 1px solid rgba(63, 67, 80, 0.08);
+        padding: 4px 0 0;
     }
 
     &__page-label {
         font-size: 12px;
         opacity: 0.7;
     }
+
+    &__empty-banner {
+        padding: 12px 16px;
+        border-radius: 8px;
+        background: rgba(255, 188, 31, 0.12);
+        color: rgba(var(--center-channel-color-rgb, 63, 67, 80), 0.85);
+        font-size: 13px;
+    }
 }
 
-.AttrDetail {
+.AttrPanel {
     display: flex;
     flex-direction: column;
     gap: 16px;
     padding: 16px;
-    border: 1px solid rgba(63, 67, 80, 0.12);
+    border: 1px solid rgba(var(--center-channel-color-rgb, 63, 67, 80), 0.12);
     border-radius: 8px;
+    background: rgba(var(--center-channel-color-rgb, 63, 67, 80), 0.02);
 
     &__header {
         display: flex;
@@ -329,7 +409,7 @@ body:has(.AttributeManagerPage) {
 
         h2 {
             margin: 0;
-            font-size: 20px;
+            font-size: 18px;
             font-weight: 600;
         }
 
@@ -344,6 +424,11 @@ body:has(.AttributeManagerPage) {
         display: flex;
         align-items: center;
         gap: 8px;
+        justify-content: space-between;
+    }
+
+    &__close {
+        margin-left: auto;
     }
 
     &__field {
@@ -387,15 +472,14 @@ body:has(.AttributeManagerPage) {
         list-style: none;
     }
 
-    &__option-chip,
     &__chip {
         display: inline-flex;
         align-items: center;
         gap: 4px;
         padding: 2px 4px 2px 10px;
         border-radius: 12px;
-        background: rgba(28, 88, 217, 0.12);
-        color: rgb(28, 88, 217);
+        background: rgba(var(--button-bg-rgb, 28, 88, 217), 0.12);
+        color: var(--button-bg, rgb(28, 88, 217));
         font-size: 12px;
         font-weight: 600;
 
@@ -413,7 +497,7 @@ body:has(.AttributeManagerPage) {
             cursor: pointer;
 
             &:hover {
-                background: rgba(28, 88, 217, 0.2);
+                background: rgba(var(--button-bg-rgb, 28, 88, 217), 0.2);
             }
         }
     }
@@ -424,9 +508,9 @@ body:has(.AttributeManagerPage) {
         gap: 6px;
         min-height: 30px;
         padding: 4px;
-        border: 1px solid rgba(63, 67, 80, 0.12);
+        border: 1px solid rgba(var(--center-channel-color-rgb, 63, 67, 80), 0.12);
         border-radius: 4px;
-        background: rgba(63, 67, 80, 0.04);
+        background: rgba(var(--center-channel-color-rgb, 63, 67, 80), 0.04);
     }
 
     &__chip-meta {
@@ -445,16 +529,27 @@ body:has(.AttributeManagerPage) {
         gap: 8px;
         justify-content: flex-end;
         padding-top: 8px;
-        border-top: 1px solid rgba(63, 67, 80, 0.08);
+        border-top: 1px solid rgba(var(--center-channel-color-rgb, 63, 67, 80), 0.08);
     }
 
     &__error {
         padding: 8px;
         border-radius: 4px;
-        background: rgba(210, 75, 78, 0.1);
-        color: rgb(210, 75, 78);
+        background: rgba(var(--error-text-rgb, 210, 75, 78), 0.1);
+        color: var(--error-text, rgb(210, 75, 78));
         font-size: 12px;
     }
+}
+
+// Legacy AttrDetail__error class still referenced inline by row-level
+// errors; keep it identical to AttrPanel__error so messages stay
+// visually consistent.
+.AttrDetail__error {
+    padding: 8px;
+    border-radius: 4px;
+    background: rgba(var(--error-text-rgb, 210, 75, 78), 0.1);
+    color: rgb(210, 75, 78);
+    font-size: 12px;
 }
 
 .RoleBadge {
@@ -466,13 +561,13 @@ body:has(.AttributeManagerPage) {
     letter-spacing: 0.06em;
 
     &--owner {
-        background: rgba(28, 88, 217, 0.16);
-        color: rgb(28, 88, 217);
+        background: rgba(var(--button-bg-rgb, 28, 88, 217), 0.16);
+        color: var(--button-bg, rgb(28, 88, 217));
     }
 
     &--delegate {
-        background: rgba(94, 162, 76, 0.16);
-        color: rgb(48, 109, 47);
+        background: rgba(var(--online-indicator-rgb, 63, 178, 122), 0.16);
+        color: var(--online-indicator, rgb(63, 178, 122));
     }
 }
 
@@ -492,7 +587,7 @@ body:has(.AttributeManagerPage) {
         max-height: 240px;
         overflow-y: auto;
         background: var(--center-channel-bg, #fff);
-        border: 1px solid rgba(63, 67, 80, 0.16);
+        border: 1px solid rgba(var(--center-channel-color-rgb, 63, 67, 80), 0.16);
         border-radius: 4px;
         box-shadow: 0 4px 16px rgba(0, 0, 0, 0.08);
     }
@@ -510,7 +605,7 @@ body:has(.AttributeManagerPage) {
         color: inherit;
 
         &:hover:not(:disabled) {
-            background: rgba(63, 67, 80, 0.06);
+            background: rgba(var(--center-channel-color-rgb, 63, 67, 80), 0.06);
         }
 
         &:disabled {
@@ -547,7 +642,7 @@ body:has(.AttributeManagerPage) {
         flex-direction: column;
         gap: 4px;
         padding: 4px;
-        border: 1px solid rgba(63, 67, 80, 0.12);
+        border: 1px solid rgba(var(--center-channel-color-rgb, 63, 67, 80), 0.12);
         border-radius: 4px;
         max-height: 200px;
         overflow-y: auto;
@@ -563,11 +658,11 @@ body:has(.AttributeManagerPage) {
         font-size: 13px;
 
         &:hover {
-            background: rgba(63, 67, 80, 0.06);
+            background: rgba(var(--center-channel-color-rgb, 63, 67, 80), 0.06);
         }
 
         &.is-checked {
-            background: rgba(28, 88, 217, 0.08);
+            background: rgba(var(--button-bg-rgb, 28, 88, 217), 0.08);
         }
     }
 
@@ -590,8 +685,8 @@ body:has(.AttributeManagerPage) {
         gap: 4px;
         padding: 2px 4px 2px 10px;
         border-radius: 12px;
-        background: rgba(28, 88, 217, 0.12);
-        color: rgb(28, 88, 217);
+        background: rgba(var(--button-bg-rgb, 28, 88, 217), 0.12);
+        color: var(--button-bg, rgb(28, 88, 217));
         font-size: 12px;
         font-weight: 600;
     }

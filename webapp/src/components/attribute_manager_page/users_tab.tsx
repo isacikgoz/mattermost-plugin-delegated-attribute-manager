@@ -5,19 +5,20 @@ import React, {useCallback, useEffect, useMemo, useState} from 'react';
 
 import ValueEditor, {type ValueDescriptor} from './value_editor';
 
-import type {AttributeView, MattermostUser, UserValueView} from '../../api/client';
+import type {AttributeResponse, MattermostUser, UserAttributeValues} from '../../api/client';
 import {api, mattermost, userDisplayName} from '../../api/client';
 
 type Props = {
-    attributes: AttributeView[];
+    attributes: AttributeResponse[];
 };
 
 const PER_PAGE = 30;
 
-// UsersTab is the per-user value-assignment view. The left column is a
-// search-and-paginate user list mirroring the spirit of System Console
-// > User Management; the right column is a per-user editor that only
-// surfaces attributes the caller can manage.
+// UsersTab mirrors the admin console "system_users" page: a search bar
+// at the top, a flat user table below, and a per-user detail panel
+// when a row is selected. The detail panel is the only piece scoped
+// to this plugin -- it surfaces just the attributes the caller can
+// manage (owner or delegate).
 const UsersTab: React.FC<Props> = ({attributes}) => {
     const [query, setQuery] = useState('');
     const [results, setResults] = useState<MattermostUser[]>([]);
@@ -25,10 +26,8 @@ const UsersTab: React.FC<Props> = ({attributes}) => {
     const [hasMore, setHasMore] = useState(false);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
-
     const [selectedUserID, setSelectedUserID] = useState<string | null>(null);
 
-    // Reset to first page when the search term changes.
     useEffect(() => {
         setPage(0);
     }, [query]);
@@ -71,94 +70,148 @@ const UsersTab: React.FC<Props> = ({attributes}) => {
     }, [query, page]);
 
     const noAttributes = attributes.length === 0;
+    const selectedUser = useMemo(
+        () => results.find((u) => u.id === selectedUserID) ?? null,
+        [results, selectedUserID],
+    );
 
     return (
-        <div className='UsersTab'>
-            <aside className='UsersTab__sidebar'>
-                <div className='UsersTab__sidebar-header'>
+        <div className='UsersTable'>
+            <header className='UsersTable__header'>
+                <div>
                     <h3>{'Users'}</h3>
+                    <p className='AttrTable__hint'>
+                        {'Search for a user, then assign values for the attributes you can manage.'}
+                    </p>
+                </div>
+                <div className='UsersTable__search-wrap'>
+                    <i className='icon icon-magnify UsersTable__search-icon'/>
                     <input
                         type='text'
-                        className='form-control UsersTab__search'
-                        placeholder='Search by name, username, or email…'
+                        className='form-control UsersTable__search'
+                        placeholder='Search users by name, username, or email…'
                         value={query}
                         onChange={(e) => setQuery(e.target.value)}
                     />
                 </div>
-                {loading && <div className='UsersTab__placeholder'>{'Loading users…'}</div>}
-                {!loading && error && <div className='UsersTab__error'>{error}</div>}
-                {!loading && !error && results.length === 0 && (
-                    <div className='UsersTab__placeholder'>{'No users found.'}</div>
-                )}
-                <ul className='UsersTab__list'>
-                    {results.map((u) => (
-                        <li key={u.id}>
-                            <button
-                                type='button'
-                                className={`UsersTab__list-item ${selectedUserID === u.id ? 'is-active' : ''}`}
-                                onClick={() => setSelectedUserID(u.id)}
-                            >
-                                <span className='UsersTab__list-name'>{userDisplayName(u)}</span>
-                                <span className='UsersTab__list-meta'>{`@${u.username}${u.email ? ` · ${u.email}` : ''}`}</span>
-                            </button>
-                        </li>
-                    ))}
-                </ul>
-                {!query.trim() && (
-                    <div className='UsersTab__pager'>
-                        <button
-                            type='button'
-                            className='AttrTab__secondary-button'
-                            disabled={page === 0 || loading}
-                            onClick={() => setPage((p) => Math.max(0, p - 1))}
-                        >
-                            {'Previous'}
-                        </button>
-                        <span className='UsersTab__page-label'>{`Page ${page + 1}`}</span>
-                        <button
-                            type='button'
-                            className='AttrTab__secondary-button'
-                            disabled={!hasMore || loading}
-                            onClick={() => setPage((p) => p + 1)}
-                        >
-                            {'Next'}
-                        </button>
-                    </div>
-                )}
-            </aside>
+            </header>
 
-            <section className='UsersTab__detail'>
-                {noAttributes && (
-                    <div className='AttrTab__empty'>
-                        <h2>{'Nothing to assign yet'}</h2>
-                        <p>{'You do not own or hold delegate rights on any attribute. Ask an attribute owner to delegate one to you, or create your own from the Attributes tab.'}</p>
-                    </div>
-                )}
-                {!noAttributes && !selectedUserID && (
-                    <div className='AttrTab__empty'>
-                        <h2>{'Select a user'}</h2>
-                        <p>{'Pick a user on the left to view and edit the attribute values you can manage.'}</p>
-                    </div>
-                )}
-                {!noAttributes && selectedUserID && (
-                    <UserAssignmentPanel
-                        key={selectedUserID}
-                        userID={selectedUserID}
-                        attributes={attributes}
-                    />
-                )}
-            </section>
+            {noAttributes && (
+                <div className='UsersTable__empty-banner'>
+                    {'You do not own or hold delegate rights on any attribute. ' +
+                        'Ask an attribute owner to delegate one to you, or create your own from the Attributes tab.'}
+                </div>
+            )}
+
+            <div className='UsersTable__scroll'>
+                <table className='AttrTable__table'>
+                    <thead>
+                        <tr>
+                            <th>{'Name'}</th>
+                            <th>{'Username'}</th>
+                            <th>{'Email'}</th>
+                            <th className='AttrTable__actions-col'>{''}</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {loading && (
+                            <tr>
+                                <td
+                                    colSpan={4}
+                                    className='AttrTable__empty-row'
+                                >
+                                    {'Loading users…'}
+                                </td>
+                            </tr>
+                        )}
+                        {!loading && error && (
+                            <tr>
+                                <td
+                                    colSpan={4}
+                                    className='AttrTable__empty-row'
+                                >
+                                    <span className='AttrPanel__error'>{error}</span>
+                                </td>
+                            </tr>
+                        )}
+                        {!loading && !error && results.length === 0 && (
+                            <tr>
+                                <td
+                                    colSpan={4}
+                                    className='AttrTable__empty-row'
+                                >
+                                    {'No users found.'}
+                                </td>
+                            </tr>
+                        )}
+                        {!loading && !error && results.map((u) => (
+                            <tr
+                                key={u.id}
+                                className={`UsersTable__row ${selectedUserID === u.id ? 'is-active' : ''}`}
+                            >
+                                <td>{userDisplayName(u)}</td>
+                                <td>{`@${u.username}`}</td>
+                                <td>{u.email || ''}</td>
+                                <td className='AttrTable__actions-col'>
+                                    <button
+                                        type='button'
+                                        className='AttrTable__secondary-button'
+                                        disabled={noAttributes}
+                                        onClick={() => setSelectedUserID(u.id)}
+                                    >
+                                        {selectedUserID === u.id ? 'Editing' : 'Manage attributes'}
+                                    </button>
+                                </td>
+                            </tr>
+                        ))}
+                    </tbody>
+                </table>
+            </div>
+
+            {!query.trim() && (
+                <div className='UsersTable__pager'>
+                    <button
+                        type='button'
+                        className='AttrTable__secondary-button'
+                        disabled={page === 0 || loading}
+                        onClick={() => setPage((p) => Math.max(0, p - 1))}
+                    >
+                        {'Previous'}
+                    </button>
+                    <span className='UsersTable__page-label'>{`Page ${page + 1}`}</span>
+                    <button
+                        type='button'
+                        className='AttrTable__secondary-button'
+                        disabled={!hasMore || loading}
+                        onClick={() => setPage((p) => p + 1)}
+                    >
+                        {'Next'}
+                    </button>
+                </div>
+            )}
+
+            {!noAttributes && selectedUserID && (
+                <UserAssignmentPanel
+                    key={selectedUserID}
+                    userID={selectedUserID}
+                    fallbackUser={selectedUser}
+                    attributes={attributes}
+                    onClose={() => setSelectedUserID(null)}
+                />
+            )}
         </div>
     );
 };
 
 const UserAssignmentPanel: React.FC<{
     userID: string;
-    attributes: AttributeView[];
-}> = ({userID, attributes}) => {
-    const [user, setUser] = useState<MattermostUser | null>(null);
-    const [values, setValues] = useState<UserValueView[]>([]);
-    const [draft, setDraft] = useState<Record<string, unknown>>({});
+    fallbackUser: MattermostUser | null;
+    attributes: AttributeResponse[];
+    onClose: () => void;
+}> = ({userID, fallbackUser, attributes, onClose}) => {
+    const [user, setUser] = useState<MattermostUser | null>(fallbackUser);
+    const [serverValues, setServerValues] = useState<UserAttributeValues>({});
+    const [draft, setDraft] = useState<UserAttributeValues>({});
     const [loading, setLoading] = useState(true);
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState<string | null>(null);
@@ -167,13 +220,15 @@ const UserAssignmentPanel: React.FC<{
         try {
             setError(null);
             setLoading(true);
-            const [u, v] = await Promise.all([
+            const [u, values] = await Promise.all([
                 mattermost.getUser(userID),
                 api.getUserValues(userID),
             ]);
-            setUser(u);
-            setValues(v.values);
-            setDraft(Object.fromEntries(v.values.map((entry) => [entry.field_id, entry.value])));
+            if (u) {
+                setUser(u);
+            }
+            setServerValues(values);
+            setDraft(values);
         } catch (err) {
             setError(err instanceof Error ? err.message : String(err));
         } finally {
@@ -185,111 +240,127 @@ const UserAssignmentPanel: React.FC<{
         reload();
     }, [reload]);
 
+    // Build descriptors from `attributes` (the full manageable list)
+    // and join the current value for each by field id. This matches
+    // mattermost-server's API split: schema and values are fetched
+    // separately and stitched on the client.
     const descriptors = useMemo<ValueDescriptor[]>(() => {
-        return values.map((v) => {
-            const attr = attributes.find((a) => a.field_id === v.field_id);
-            return {
-                fieldID: v.field_id,
-                name: v.name,
-                type: v.type,
-                options: attr?.options ?? [],
-                readOnly: false, // server already filtered to manageable attrs
-            };
-        });
-    }, [values, attributes]);
+        return attributes.map((attr) => ({
+            fieldID: attr.id,
+            name: attr.name,
+            type: attr.type,
+            options: attr.attrs.options ?? [],
+            readOnly: false,
+        }));
+    }, [attributes]);
 
     const dirty = useMemo(() => {
-        return values.some((v) => JSON.stringify(draft[v.field_id] ?? null) !== JSON.stringify(v.value ?? null));
-    }, [draft, values]);
+        return descriptors.some((d) => {
+            return JSON.stringify(draft[d.fieldID] ?? null) !== JSON.stringify(serverValues[d.fieldID] ?? null);
+        });
+    }, [descriptors, draft, serverValues]);
 
     const save = useCallback(async () => {
         try {
             setError(null);
             setSaving(true);
-            const changed: Record<string, unknown> = {};
-            for (const v of values) {
-                const next = draft[v.field_id] ?? null;
-                if (JSON.stringify(next) !== JSON.stringify(v.value ?? null)) {
-                    changed[v.field_id] = next;
+            const changed: UserAttributeValues = {};
+            for (const d of descriptors) {
+                const next = draft[d.fieldID] ?? null;
+                if (JSON.stringify(next) !== JSON.stringify(serverValues[d.fieldID] ?? null)) {
+                    changed[d.fieldID] = next;
                 }
             }
             if (Object.keys(changed).length > 0) {
                 const resp = await api.setUserValues(userID, changed);
-                setValues(resp.values);
-                setDraft(Object.fromEntries(resp.values.map((entry) => [entry.field_id, entry.value])));
+                setServerValues(resp);
+                setDraft(resp);
             }
         } catch (err) {
             setError(err instanceof Error ? err.message : String(err));
         } finally {
             setSaving(false);
         }
-    }, [draft, values, userID]);
+    }, [descriptors, draft, serverValues, userID]);
 
     if (loading) {
-        return <div className='AttrDetail__placeholder'>{'Loading user…'}</div>;
+        return (
+            <div className='AttrPanel'>
+                <p className='AttrPanel__placeholder'>{'Loading user…'}</p>
+            </div>
+        );
     }
 
     if (!user) {
-        return <div className='AttrDetail__error'>{'User not found.'}</div>;
+        return (
+            <div className='AttrPanel'>
+                <p className='AttrPanel__error'>{'User not found.'}</p>
+            </div>
+        );
     }
 
     return (
-        <div className='AttrDetail'>
-            <header className='AttrDetail__header'>
-                <h2>{userDisplayName(user)}</h2>
-                <p>
-                    {`@${user.username}${user.email ? ` · ${user.email}` : ''}`}
-                </p>
+        <div className='AttrPanel'>
+            <header className='AttrPanel__header'>
+                <div className='AttrPanel__title-row'>
+                    <h2>{userDisplayName(user)}</h2>
+                    <button
+                        type='button'
+                        className='AttrTable__secondary-button AttrPanel__close'
+                        onClick={onClose}
+                        aria-label='Close'
+                    >
+                        {'Close'}
+                    </button>
+                </div>
+                <p>{`@${user.username}${user.email ? ` · ${user.email}` : ''}`}</p>
             </header>
 
             {descriptors.length === 0 && (
-                <p className='AttrDetail__placeholder'>
+                <p className='AttrPanel__placeholder'>
                     {'You do not have permission to manage any attributes for this user.'}
                 </p>
             )}
 
             {descriptors.map((descriptor) => {
-                const value = draft[descriptor.fieldID] ?? null;
-                const attr = attributes.find((a) => a.field_id === descriptor.fieldID);
+                const attr = attributes.find((a) => a.id === descriptor.fieldID);
                 return (
                     <div
                         key={descriptor.fieldID}
-                        className='AttrDetail__field'
+                        className='AttrPanel__field'
                     >
                         <label>
                             {descriptor.name}
                             {attr && (
-                                <span className='AttrDetail__role-meta'>
+                                <span className='AttrPanel__role-meta'>
                                     {` · ${attr.caller_role === 'owner' ? 'You own this attribute' : 'Delegated to you'}`}
                                 </span>
                             )}
                         </label>
                         <ValueEditor
                             descriptor={descriptor}
-                            value={value}
+                            value={draft[descriptor.fieldID] ?? null}
                             onChange={(next) => setDraft((prev) => ({...prev, [descriptor.fieldID]: next}))}
                         />
                     </div>
                 );
             })}
 
-            {error && <div className='AttrDetail__error'>{error}</div>}
+            {error && <div className='AttrPanel__error'>{error}</div>}
 
             {descriptors.length > 0 && (
-                <div className='AttrDetail__actions'>
+                <div className='AttrPanel__actions'>
                     <button
                         type='button'
-                        className='AttrTab__secondary-button'
+                        className='AttrTable__secondary-button'
                         disabled={saving || !dirty}
-                        onClick={() =>
-                            setDraft(Object.fromEntries(values.map((v) => [v.field_id, v.value])))
-                        }
+                        onClick={() => setDraft(serverValues)}
                     >
                         {'Discard changes'}
                     </button>
                     <button
                         type='button'
-                        className='AttrTab__primary-button'
+                        className='AttrTable__primary-button'
                         disabled={saving || !dirty}
                         onClick={save}
                     >

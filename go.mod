@@ -3,6 +3,7 @@ module github.com/isacikgoz/mattermost-plugin-delegated-attribute-manager
 go 1.24.13
 
 require (
+	github.com/gorilla/mux v1.8.1
 	github.com/mattermost/mattermost/server/public v0.1.23-0.20260213163939-568ab01e75ee
 	github.com/pkg/errors v0.9.1
 )
